@@ -1568,6 +1568,10 @@ void CHud::RenderSpectatorHud()
 	{
 		str_copy(aBuf, Localize("Multi-View"));
 	}
+	else if(GameClient()->m_MultiServer.IsSpectatingRemote())
+	{
+		str_format(aBuf, sizeof(aBuf), Localize("Following %s", "Spectating"), GameClient()->m_MultiServer.SpectatedPlayer().m_aName);
+	}
 	else if(GameClient()->m_Snap.m_SpecInfo.m_SpectatorId != SPEC_FREEVIEW)
 	{
 		const auto &Player = GameClient()->m_aClients[GameClient()->m_Snap.m_SpecInfo.m_SpectatorId];

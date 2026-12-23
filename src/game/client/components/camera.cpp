@@ -57,6 +57,9 @@ float CCamera::CameraSmoothingProgress(float CurrentTime) const
 
 float CCamera::ZoomProgress(float CurrentTime) const
 {
+	// smoothing is turned off
+	if(m_ZoomSmoothingEnd <= m_ZoomSmoothingStart)
+		return 1.0f;
 	return (CurrentTime - m_ZoomSmoothingStart) / (m_ZoomSmoothingEnd - m_ZoomSmoothingStart);
 }
 
@@ -171,7 +174,8 @@ void CCamera::UpdateCamera()
 	if(m_Zooming)
 	{
 		float Time = Client()->LocalTime();
-		if(Time >= m_ZoomSmoothingEnd)
+		// the local time starts again after a map has been loaded
+		if(Time >= m_ZoomSmoothingEnd || Time < m_ZoomSmoothingStart)
 		{
 			m_Zoom = m_ZoomSmoothingTarget;
 			m_Zooming = false;

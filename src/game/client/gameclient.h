@@ -69,6 +69,7 @@
 #include "components/statboard.h"
 #include "components/touch_controls.h"
 #include "components/voting.h"
+#include "components/world3d.h"
 
 #include <memory>
 #include <vector>
@@ -190,6 +191,7 @@ public:
 	CMapLayers m_MapLayersBackground = CMapLayers{ERenderType::RENDERTYPE_BACKGROUND};
 	CMapLayers m_MapLayersForeground = CMapLayers{ERenderType::RENDERTYPE_FOREGROUND};
 	CBackground m_Background;
+	CWorld3D m_World3D;
 	CMenuBackground m_MenuBackground;
 
 	CMapSounds m_MapSounds;

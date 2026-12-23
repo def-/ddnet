@@ -5,6 +5,7 @@
 #include <base/sphore.h>
 
 #include <engine/graphics.h>
+#include <engine/graphics3d.h>
 #include <engine/shared/config.h>
 
 #include <atomic>
@@ -153,6 +154,8 @@ public:
 		CMD_RENDER_QUAD_CONTAINER, // render a quad buffer container
 		CMD_RENDER_QUAD_CONTAINER_EX, // render a quad buffer container with extended parameters
 		CMD_RENDER_QUAD_CONTAINER_SPRITE_MULTIPLE, // render a quad buffer container as sprite multiple times
+
+		CMD_RENDER_3D, // everything that is needed to draw the world with depth
 
 		// swap
 		CMD_SWAP,
@@ -451,6 +454,50 @@ public:
 		void *m_pOffset;
 	};
 
+	enum class ECommand3D
+	{
+		MAP,
+		BEGIN,
+		PASS,
+		LAYER,
+		SHADOWS,
+		SPRITES,
+		END,
+	};
+
+	struct SCommand_Render3D : public SCommand
+	{
+		SCommand_Render3D() :
+			SCommand(CMD_RENDER_3D) {}
+		ECommand3D m_Type;
+
+		// MAP
+		int m_MapWidth;
+		int m_MapHeight;
+		// will be freed by the command processor
+		C3DCell *m_pMapCells;
+		uint8_t *m_pMapFreezeColors;
+		uint8_t *m_pMapFreezeShapes;
+
+		// BEGIN
+		C3DFrame *m_pFrame;
+
+		// PASS
+		E3DPass m_Pass;
+
+		// LAYER
+		C3DLayer m_Layer;
+
+		// SHADOWS
+		C3DShadow *m_pShadows;
+
+		// SPRITES
+		C3DSprite *m_pSprites;
+
+		// number of shadows or sprites
+		size_t m_Num;
+	};
+
 	struct SCommand_TrySwapAndReadPixel : public SCommand
 	{
 		SCommand_TrySwapAndReadPixel() :
@@ -728,6 +775,7 @@ public:
 	virtual bool HasQuadContainerBuffering() { return false; }
 	virtual bool Uses2DTextureArrays() { return false; }
 	virtual bool HasTextureArraysSupport() { return false; }
+	virtual bool Has3DRendering() const { return false; }
 	virtual const char *GetErrorString() { return nullptr; }
 
 	virtual const char *GetVendorString() = 0;
@@ -1261,6 +1309,15 @@ public:
 	bool Uses2DTextureArrays() override { return m_GLUses2DTextureArrays; }
 	int TextureLoadFlags() override { return Uses2DTextureArrays() ? IGraphics::TEXLOAD_TO_2D_ARRAY_TEXTURE : IGraphics::TEXLOAD_TO_3D_TEXTURE; }
 	bool HasTextureArraysSupport() override { return m_GLHasTextureArraysSupport; }
+
+	bool Is3DSupported() const override;
+	void Set3DMap(int Width, int Height, C3DCell *pCells, uint8_t *pFreezeColors, uint8_t *pFreezeShapes) override;
+	void Begin3D(const C3DFrame &Frame) override;
+	void Start3DPass(E3DPass Pass) override;
+	void Set3DLayer(const C3DLayer &Layer) override;
+	void Render3DShadows(const C3DShadow *pShadows, size_t Num) override;
+	void Render3DSprites(const C3DSprite *pSprites, size_t Num) override;
+	void End3D() override;
 
 	const char *GetVendorString() override;
 	const char *GetVersionString() override;

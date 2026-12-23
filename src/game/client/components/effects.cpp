@@ -350,6 +350,7 @@ void CEffects::Explosion(vec2 Pos, float Alpha)
 	p.m_Color.a = Alpha;
 	p.m_StartAlpha = Alpha;
 	GameClient()->m_Particles.Add(CParticles::GROUP_EXPLOSIONS, &p);
+	GameClient()->m_World3D.AddFlash(Pos, 340.0f, ColorRGBA(1.0f, 0.62f, 0.25f, 1.6f * Alpha), 0.35f);
 
 	// Nudge position slightly to edge of closest tile so the
 	// smoke doesn't get stuck inside the tile.
@@ -405,6 +406,7 @@ void CEffects::HammerHit(vec2 Pos, float Alpha, float Volume)
 	p.m_Color.a = Alpha;
 	p.m_StartAlpha = Alpha;
 	GameClient()->m_Particles.Add(CParticles::GROUP_EXPLOSIONS, &p);
+	GameClient()->m_World3D.AddFlash(Pos, 170.0f, ColorRGBA(1.0f, 0.80f, 0.40f, 0.8f * Alpha), 0.2f);
 	if(g_Config.m_SndGame)
 		GameClient()->m_Sounds.PlayAt(CSounds::CHN_WORLD, SOUND_HAMMER_HIT, Volume, Pos);
 }

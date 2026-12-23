@@ -149,6 +149,7 @@ public:
 	bool HasQuadContainerBuffering() override { return m_Capabilities.m_QuadContainerBuffering; }
 	bool Uses2DTextureArrays() override { return m_Capabilities.m_2DArrayTextures; }
 	bool HasTextureArraysSupport() override { return m_Capabilities.m_2DArrayTextures || m_Capabilities.m_3DTextures; }
+	bool Has3DRendering() const override { return m_Capabilities.m_3DRendering.load(std::memory_order_relaxed); }
 
 	const char *GetErrorString() override { return m_aErrorString[0] ? m_aErrorString : nullptr; }
 	const char *GetVendorString() override { return m_aVendorString; }

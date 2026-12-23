@@ -22,6 +22,9 @@ ERunCommandReturnTypes CCommandProcessorFragment_Null::RunCommand(const CCommand
 	case CCommandBuffer::CMD_TEXT_TEXTURE_UPDATE:
 		Cmd_TextTexture_Update(static_cast<const CCommandBuffer::SCommand_TextTexture_Update *>(pBaseCommand));
 		break;
+	case CCommandBuffer::CMD_RENDER_3D:
+		Cmd_Render3D(static_cast<const CCommandBuffer::SCommand_Render3D *>(pBaseCommand));
+		break;
 	case CCommandBuffer::CMD_SWAP:
 		Cmd_Swap(static_cast<const CCommandBuffer::SCommand_Swap *>(pBaseCommand));
 		break;
@@ -65,6 +68,16 @@ void CCommandProcessorFragment_Null::Cmd_TextTextures_Create(const CCommandBuffe
 void CCommandProcessorFragment_Null::Cmd_TextTexture_Update(const CCommandBuffer::SCommand_TextTexture_Update *pCommand)
 {
 	free(pCommand->m_pData);
+}
+
+void CCommandProcessorFragment_Null::Cmd_Render3D(const CCommandBuffer::SCommand_Render3D *pCommand)
+{
+	if(pCommand->m_Type == CCommandBuffer::ECommand3D::MAP)
+	{
+		free(pCommand->m_pMapCells);
+		free(pCommand->m_pMapFreezeColors);
+		free(pCommand->m_pMapFreezeShapes);
+	}
 }
 
 void CCommandProcessorFragment_Null::Cmd_Swap(const CCommandBuffer::SCommand_Swap *pCommand)

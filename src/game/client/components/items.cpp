@@ -99,27 +99,27 @@ void CItems::RenderProjectile(const CProjectileData *pCurrent, int ItemId, const
 
 	// add particle for this projectile
 	// don't check for validity of the projectile for the current weapon here, so particle effects are rendered for mod compatibility
+	float Angle;
 	if(CurWeapon == WEAPON_GRENADE)
 	{
 		GameClient()->m_Effects.SmokeTrail(Pos, Vel * -1, Alpha, 0.0f);
 		static float s_Time = 0.0f;
 		static float s_LastLocalTime = LocalTime();
 		s_Time += (LocalTime() - s_LastLocalTime) * GameClient()->GetAnimationPlaybackSpeed();
-		Graphics()->QuadsSetRotation(s_Time * pi * 2 * 2 + ItemId);
+		Angle = s_Time * pi * 2 * 2 + ItemId;
 		s_LastLocalTime = LocalTime();
 	}
 	else
 	{
 		GameClient()->m_Effects.BulletTrail(Pos, Alpha, 0.0f);
 
-		if(length(Vel) > 0.00001f)
-			Graphics()->QuadsSetRotation(angle(Vel));
-		else
-			Graphics()->QuadsSetRotation(0);
+		Angle = length(Vel) > 0.00001f ? angle(Vel) : 0.0f;
 	}
 
-	if(GameClient()->m_GameSkin.m_aSpriteWeaponProjectiles[CurWeapon].IsValid())
+	if(GameClient()->m_GameSkin.m_aSpriteWeaponProjectiles[CurWeapon].IsValid() &&
+		!GameClient()->m_World3D.RenderProjectile(CurWeapon, Pos, Angle, Alpha))
 	{
+		Graphics()->QuadsSetRotation(Angle);
 		Graphics()->TextureSet(GameClient()->m_GameSkin.m_aSpriteWeaponProjectiles[CurWeapon]);
 		Graphics()->SetColor(1.f, 1.f, 1.f, Alpha);
 		Graphics()->RenderQuadContainerAsSprite(m_ItemsQuadContainerIndex, m_aProjectileOffset[CurWeapon], Pos.x, Pos.y);
@@ -212,7 +212,8 @@ void CItems::RenderPickup(const CNetObj_Pickup *pPrev, const CNetObj_Pickup *pCu
 	Pos += direction(s_Time * 2.0f + Offset) * 2.5f;
 	s_LastLocalTime = LocalTime();
 
-	Graphics()->RenderQuadContainerAsSprite(m_ItemsQuadContainerIndex, QuadOffset, Pos.x, Pos.y, Scale.x, Scale.y);
+	if(!GameClient()->m_World3D.RenderPickup(pCurrent->m_Type, CurWeapon, Pos, Flags))
+		Graphics()->RenderQuadContainerAsSprite(m_ItemsQuadContainerIndex, QuadOffset, Pos.x, Pos.y, Scale.x, Scale.y);
 	Graphics()->QuadsSetRotation(0);
 }
 
@@ -243,6 +244,8 @@ void CItems::RenderFlag(const CNetObj_Flag *pPrev, const CNetObj_Flag *pCurrent,
 	}
 
 	float Size = 42.0f;
+	if(GameClient()->m_World3D.RenderFlag(pCurrent->m_Team, vec2(Pos.x, Pos.y - Size * 0.75f)))
+		return;
 	int QuadOffset;
 	if(pCurrent->m_Team == TEAM_RED)
 	{
@@ -364,6 +367,7 @@ void CItems::RenderLaser(vec2 From, vec2 Pos, ColorRGBA OuterColor, ColorRGBA In
 		a = std::clamp(a, 0.0f, 1.0f);
 		float Ia = 1 - a;
 
+		GameClient()->m_World3D.RenderBeam(From, Pos, 7.0f * Ia, OuterColor);
 		Graphics()->TextureClear();
 		Graphics()->QuadsBegin();
 

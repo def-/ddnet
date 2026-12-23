@@ -60,6 +60,19 @@ void CMapLayers::OnRender()
 	if(m_OnlineOnly && Client()->State() != IClient::STATE_ONLINE && Client()->State() != IClient::STATE_DEMOPLAYBACK)
 		return;
 
+	if(GameClient()->m_World3D.RenderMapLayers(*this))
+		return;
+
+	RenderFlat();
+}
+
+void CMapLayers::RenderFlat()
+{
+	m_MapRenderer.Render(PrepareRender());
+}
+
+const CRenderLayerParams &CMapLayers::PrepareRender()
+{
 	m_EnvEvaluator.Update();
 
 	// dynamic parameters for ingame rendering
@@ -72,5 +85,5 @@ void CMapLayers::OnRender()
 	m_Params.m_DebugRenderClusterClips = g_Config.m_DbgRenderClusterClips;
 	m_Params.m_DebugRenderTileClips = g_Config.m_DbgRenderTileClips;
 
-	m_MapRenderer.Render(m_Params);
+	return m_Params;
 }

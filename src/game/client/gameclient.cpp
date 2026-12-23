@@ -136,6 +136,7 @@ void CGameClient::OnConsoleInit()
 					      &m_RaceDemo,
 					      &m_MapSounds,
 					      &m_Censor,
+					      &m_World3D, // prepares to render everything up to m_World3D.m_Finish in 3D if g_Config.m_Cl3d is set
 					      &m_Background, // render instead of m_MapLayersBackground when g_Config.m_ClOverlayEntities == 100
 					      &m_MapLayersBackground, // first to render
 					      &m_Particles.m_RenderTrail,
@@ -148,6 +149,7 @@ void CGameClient::OnConsoleInit()
 					      &m_NamePlates,
 					      &m_Particles.m_RenderExtra,
 					      &m_Particles.m_RenderGeneral,
+					      &m_World3D.m_Finish,
 					      &m_FreezeBars,
 					      &m_DamageInd,
 					      &m_Hud,

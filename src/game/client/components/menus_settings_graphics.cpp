@@ -405,6 +405,65 @@ void CMenus::RenderSettingsGraphics(CUIRect MainView)
 		}
 	}
 
+	// 3D world
+	{
+		CUIRect Text;
+		MainView.HSplitTop(10.0f, nullptr, &MainView);
+		MainView.HSplitTop(20.0f, &Text, &MainView);
+		MainView.HSplitTop(2.0f, nullptr, &MainView);
+		Ui()->DoLabel(&Text, Localize("3D world"), 16.0f, TEXTALIGN_MC);
+
+		MainView.HSplitTop(20.0f, &Button, &MainView);
+		if(DoButton_CheckBox(&g_Config.m_Cl3d, Localize("Draw the world in 3D"), g_Config.m_Cl3d, &Button))
+			g_Config.m_Cl3d ^= 1;
+		Ui()->DoToolTip(&g_Config.m_Cl3d, &Button, Localize("Gives every map depth, light and shadows. The game itself stays the same, everything is still where it is in 2D."));
+
+		if(g_Config.m_Cl3d && !Graphics()->Is3DSupported())
+		{
+			// find a renderer that can draw the world in 3D
+			const SMenuBackendInfo *pInfo = nullptr;
+			for(const SMenuBackendInfo &Info : aaSupportedBackends[BACKEND_TYPE_OPENGL])
+			{
+				if(Info.m_Found && Info.m_Major == 3 && Info.m_Minor == 3)
+					pInfo = &Info;
+			}
+			MainView.HSplitTop(20.0f, &Text, &MainView);
+			Ui()->DoLabel(&Text, Localize("This renderer cannot draw the world in 3D."), 13.0f, TEXTALIGN_ML);
+			if(pInfo != nullptr)
+			{
+				MainView.HSplitTop(2.0f, nullptr, &MainView);
+				MainView.HSplitTop(20.0f, &Button, &MainView);
+				static CButtonContainer s_SwitchRendererButton;
+				if(DoButton_Menu(&s_SwitchRendererButton, Localize("Use OpenGL 3.3"), 0, &Button))
+				{
+					str_copy(g_Config.m_GfxBackend, pInfo->m_pBackendName);
+					g_Config.m_GfxGLMajor = pInfo->m_Major;
+					g_Config.m_GfxGLMinor = pInfo->m_Minor;
+					g_Config.m_GfxGLPatch = pInfo->m_Patch;
+					CheckSettings = true;
+					s_GfxBackendChanged = true;
+				}
+			}
+		}
+		else if(g_Config.m_Cl3d)
+		{
+			MainView.HSplitTop(20.0f, &Button, &MainView);
+			if(DoButton_CheckBox(&g_Config.m_Cl3dTees, Localize("Tees, weapons and items in 3D"), g_Config.m_Cl3dTees, &Button))
+				g_Config.m_Cl3dTees ^= 1;
+
+			const auto &&DoPercentage = [&](int *pOption, const char *pLabel, int Min, int Max) {
+				MainView.HSplitTop(20.0f, &Button, &MainView);
+				Ui()->DoScrollbarOption(pOption, pOption, &Button, pLabel, Min, Max, &CUi::ms_LinearScrollbarScale, 0, "%");
+			};
+			DoPercentage(&g_Config.m_Cl3dDepth, Localize("Depth"), 20, 300);
+			DoPercentage(&g_Config.m_Cl3dSway, Localize("Camera movement"), 0, 200);
+			DoPercentage(&g_Config.m_Cl3dShadows, Localize("Shadows"), 0, 100);
+			DoPercentage(&g_Config.m_Cl3dGlow, Localize("Glow"), 0, 200);
+			DoPercentage(&g_Config.m_Cl3dFreeze, Localize("Ice in freeze"), 0, 200);
+			DoPercentage(&g_Config.m_Cl3dScale, Localize("Resolution"), 25, 200);
+		}
+	}
+
 	// check if the new settings require a restart
 	if(CheckSettings)
 	{

@@ -855,6 +855,10 @@ void CNamePlates::ResetNamePlates()
 
 void CNamePlates::OnRender()
 {
+	// drawn after the picture of the 3D world has been finished
+	if(GameClient()->m_World3D.IsActive())
+		return;
+
 	if(Client()->State() != IClient::STATE_ONLINE && Client()->State() != IClient::STATE_DEMOPLAYBACK)
 		return;
 

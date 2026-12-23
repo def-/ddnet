@@ -34,6 +34,16 @@ public:
 
 	CEnvelopeState &EnvEvaluator() { return m_EnvEvaluator; }
 
+	/**
+	 * Updates everything that is needed to render the layers in the current frame.
+	 */
+	const CRenderLayerParams &PrepareRender();
+	/**
+	 * Draws the layers like in 2D, no matter if the world is rendered in 3D.
+	 */
+	void RenderFlat();
+	const std::vector<std::unique_ptr<CRenderLayer>> &RenderLayers() const { return m_MapRenderer.RenderLayers(); }
+
 private:
 	CRenderLayerParams m_Params;
 	CMapRenderer m_MapRenderer;

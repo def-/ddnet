@@ -3,6 +3,7 @@
 #include <base/dbg.h>
 #include <base/detect.h>
 #include <base/log.h>
+#include <base/math.h>
 #include <base/mem.h>
 #include <base/str.h>
 
@@ -1082,6 +1083,17 @@ void CCommandProcessorFragment_OpenGL::Cmd_Screenshot(const CCommandBuffer::SCom
 	}
 }
 
+void CCommandProcessorFragment_OpenGL::Cmd_Render3D(const CCommandBuffer::SCommand_Render3D *pCommand)
+{
+	// not supported, the world is drawn in 2D
+	if(pCommand->m_Type == CCommandBuffer::ECommand3D::MAP)
+	{
+		free(pCommand->m_pMapCells);
+		free(pCommand->m_pMapFreezeColors);
+		free(pCommand->m_pMapFreezeShapes);
+	}
+}
+
 CCommandProcessorFragment_OpenGL::CCommandProcessorFragment_OpenGL()
 {
 	m_vTextures.resize(CCommandBuffer::MAX_TEXTURES);
@@ -1151,6 +1163,7 @@ ERunCommandReturnTypes CCommandProcessorFragment_OpenGL::RunCommand(const CComma
 	case CCommandBuffer::CMD_RENDER_QUAD_CONTAINER: Cmd_RenderQuadContainer(static_cast<const CCommandBuffer::SCommand_RenderQuadContainer *>(pBaseCommand)); break;
 	case CCommandBuffer::CMD_RENDER_QUAD_CONTAINER_EX: Cmd_RenderQuadContainerEx(static_cast<const CCommandBuffer::SCommand_RenderQuadContainerEx *>(pBaseCommand)); break;
 	case CCommandBuffer::CMD_RENDER_QUAD_CONTAINER_SPRITE_MULTIPLE: Cmd_RenderQuadContainerAsSpriteMultiple(static_cast<const CCommandBuffer::SCommand_RenderQuadContainerAsSpriteMultiple *>(pBaseCommand)); break;
+	case CCommandBuffer::CMD_RENDER_3D: Cmd_Render3D(static_cast<const CCommandBuffer::SCommand_Render3D *>(pBaseCommand)); break;
 	default: return ERunCommandReturnTypes::RUN_COMMAND_COMMAND_UNHANDLED;
 	}
 
@@ -1201,7 +1214,10 @@ void CCommandProcessorFragment_OpenGL2::SetState(const CCommandBuffer::SState &S
 	{
 		// The clip rectangle is relative to the viewport, whereas glScissor is
 		// relative to the drawable area.
-		glScissor(m_ViewportX + State.m_ClipX, m_ViewportY + State.m_ClipY, State.m_ClipW, State.m_ClipH);
+		if(m_ClipScale == 1.0f)
+			glScissor(m_ViewportX + State.m_ClipX, m_ViewportY + State.m_ClipY, State.m_ClipW, State.m_ClipH);
+		else
+			glScissor(round_to_int(State.m_ClipX * m_ClipScale), round_to_int(State.m_ClipY * m_ClipScale), round_to_int(State.m_ClipW * m_ClipScale), round_to_int(State.m_ClipH * m_ClipScale));
 		glEnable(GL_SCISSOR_TEST);
 		m_LastClipEnable = true;
 	}

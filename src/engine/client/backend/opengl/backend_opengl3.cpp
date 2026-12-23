@@ -19,6 +19,9 @@
 #include <engine/client/backend/glsl_shader_compiler.h>
 #include <engine/client/backend/opengl/opengl_sl.h>
 #include <engine/client/backend/opengl/opengl_sl_program.h>
+#if !defined(BACKEND_AS_OPENGL_ES)
+#include <engine/client/backend/opengl/opengl_world3d.h>
+#endif
 #ifndef BACKEND_NO_SDL
 #include <engine/client/backend_sdl.h>
 #endif
@@ -471,11 +474,19 @@ bool CCommandProcessorFragment_OpenGL3_3::Cmd_Init(const SCommand_Init *pCommand
 	// fix the alignment to allow even 1byte changes, e.g. for alpha components
 	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
 
+	m_pStorage = pCommand->m_pStorage;
+	m_pCapabilities = pCommand->m_pCapabilities;
+#if !defined(BACKEND_AS_OPENGL_ES)
+	m_pCapabilities->m_3DRendering = m_MaxTexSize >= MAX_3D_MAP_SIZE;
+#endif
+
 	return true;
 }
 
 void CCommandProcessorFragment_OpenGL3_3::Cmd_Shutdown(const SCommand_Shutdown *pCommand)
 {
+	DestroyWorld3D();
+
 	glUseProgram(0);
 
 	m_pPrimitiveProgram->DeleteProgram();
@@ -568,6 +579,10 @@ void CCommandProcessorFragment_OpenGL3_3::Cmd_Texture_Destroy(const CCommandBuff
 	int Slot = 0;
 	glBindTexture(GL_TEXTURE_2D, 0);
 	glBindSampler(Slot, 0);
+#if !defined(BACKEND_AS_OPENGL_ES)
+	if(m_pWorld3D)
+		m_pWorld3D->OnTextureDestroy(pCommand->m_Slot);
+#endif
 	DestroyTexture(pCommand->m_Slot);
 }
 
@@ -1072,9 +1087,20 @@ void CCommandProcessorFragment_OpenGL3_3::Cmd_RenderBorderTile(const CCommandBuf
 		pProgram = m_pBorderTileProgramTextured;
 	else
 		pProgram = m_pBorderTileProgram;
+
+#if !defined(BACKEND_AS_OPENGL_ES)
+	COpenGLWorld3D::CTileProgram *pProgram3D = m_pWorld3D ? m_pWorld3D->TileProgram(IsTexturedState(pCommand->m_State), true) : nullptr;
+	if(pProgram3D)
+		pProgram = pProgram3D;
+#endif
+
 	UseProgram(pProgram);
 
 	SetState(pCommand->m_State, pProgram, true);
+#if !defined(BACKEND_AS_OPENGL_ES)
+	if(pProgram3D)
+		m_pWorld3D->PrepareLayer(pProgram3D->m_LayerLocations);
+#endif
 	pProgram->SetUniformVec4(pProgram->m_LocColor, 1, (float *)&pCommand->m_Color);
 
 	pProgram->SetUniformVec2(pProgram->m_LocOffset, 1, (float *)&pCommand->m_Offset);
@@ -1115,9 +1141,19 @@ void CCommandProcessorFragment_OpenGL3_3::Cmd_RenderTileLayer(const CCommandBuff
 		pProgram = m_pTileProgram;
 	}
 
+#if !defined(BACKEND_AS_OPENGL_ES)
+	COpenGLWorld3D::CTileProgram *pProgram3D = m_pWorld3D ? m_pWorld3D->TileProgram(IsTexturedState(pCommand->m_State), false) : nullptr;
+	if(pProgram3D)
+		pProgram = pProgram3D;
+#endif
+
 	UseProgram(pProgram);
 
 	SetState(pCommand->m_State, pProgram, true);
+#if !defined(BACKEND_AS_OPENGL_ES)
+	if(pProgram3D)
+		m_pWorld3D->PrepareLayer(pProgram3D->m_LayerLocations);
+#endif
 	pProgram->SetUniformVec4(pProgram->m_LocColor, 1, (float *)&pCommand->m_Color);
 
 	glBindVertexArray(BufferContainer.m_VertArrayId);
@@ -1172,8 +1208,18 @@ void CCommandProcessorFragment_OpenGL3_3::Cmd_RenderQuadLayer(const CCommandBuff
 		}
 	}
 
+#if !defined(BACKEND_AS_OPENGL_ES)
+	COpenGLWorld3D::CQuadProgram *pProgram3D = m_pWorld3D ? m_pWorld3D->QuadProgram(IsTexturedState(pCommand->m_State), Grouped) : nullptr;
+	if(pProgram3D)
+		pProgram = pProgram3D;
+#endif
+
 	UseProgram(pProgram);
 	SetState(pCommand->m_State, pProgram);
+#if !defined(BACKEND_AS_OPENGL_ES)
+	if(pProgram3D)
+		m_pWorld3D->PrepareLayer(pProgram3D->m_LayerLocations);
+#endif
 
 	glBindVertexArray(BufferContainer.m_VertArrayId);
 	if(BufferContainer.m_LastIndexBufferBound != m_QuadDrawIndexBufferId)
@@ -1448,6 +1494,148 @@ void CCommandProcessorFragment_OpenGL3_3::Cmd_RenderQuadContainerAsSpriteMultipl
 		RenderOffset += RSPCount;
 		DrawCount -= RSPCount;
 	}
+}
+
+// ------------ 3D rendering of the world
+
+bool CCommandProcessorFragment_OpenGL3_3::InitWorld3D()
+{
+#if !defined(BACKEND_AS_OPENGL_ES)
+	if(m_pWorld3D)
+		return true;
+	if(!m_pCapabilities->m_3DRendering)
+		return false;
+	m_pWorld3D = new COpenGLWorld3D;
+	const bool Success = m_pWorld3D->Init(m_pStorage, m_MaxQuadsAtOnce);
+	RestoreStateAfter3D();
+	if(!Success)
+	{
+		log_error("gfx/opengl", "The 3D rendering is not available");
+		m_pCapabilities->m_3DRendering = false;
+		DestroyWorld3D();
+	}
+	return Success;
+#else
+	return false;
+#endif
+}
+
+void CCommandProcessorFragment_OpenGL3_3::DestroyWorld3D()
+{
+#if !defined(BACKEND_AS_OPENGL_ES)
+	if(m_pWorld3D)
+	{
+		m_pWorld3D->Shutdown();
+		delete m_pWorld3D;
+		m_pWorld3D = nullptr;
+	}
+#endif
+}
+
+void CCommandProcessorFragment_OpenGL3_3::RestoreStateAfter3D()
+{
+	glActiveTexture(GL_TEXTURE0);
+	glBindVertexArray(0);
+	m_LastProgramId = 0;
+	glEnable(GL_BLEND);
+	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	m_LastBlendMode = EBlendMode::ALPHA;
+	glDisable(GL_SCISSOR_TEST);
+	m_LastClipEnable = false;
+}
+
+void CCommandProcessorFragment_OpenGL3_3::Cmd_Render3D(const CCommandBuffer::SCommand_Render3D *pCommand)
+{
+#if !defined(BACKEND_AS_OPENGL_ES)
+	if(!InitWorld3D())
+	{
+		CCommandProcessorFragment_OpenGL::Cmd_Render3D(pCommand);
+		return;
+	}
+	if(pCommand->m_Type == CCommandBuffer::ECommand3D::MAP)
+	{
+		m_pWorld3D->SetMap(pCommand->m_MapWidth, pCommand->m_MapHeight, pCommand->m_pMapCells, pCommand->m_pMapFreezeColors, pCommand->m_pMapFreezeShapes);
+		free(pCommand->m_pMapCells);
+		free(pCommand->m_pMapFreezeColors);
+		free(pCommand->m_pMapFreezeShapes);
+		RestoreStateAfter3D();
+		return;
+	}
+	if(pCommand->m_Type == CCommandBuffer::ECommand3D::BEGIN)
+	{
+		// do not try it again in every frame if there is not enough memory
+		if(!m_pWorld3D->Begin(*pCommand->m_pFrame, m_ViewportX, m_ViewportY, m_CanvasWidth, m_CanvasHeight, ColorRGBA(m_ClearColor.r, m_ClearColor.g, m_ClearColor.b, 1.0f)))
+			m_pCapabilities->m_3DRendering = false;
+		RestoreStateAfter3D();
+		if(m_pWorld3D->IsActive())
+		{
+			// The world is drawn into a picture that has its own size.
+			m_Viewport3DX = m_ViewportX;
+			m_Viewport3DY = m_ViewportY;
+			m_ViewportX = 0;
+			m_ViewportY = 0;
+			m_ClipScale = m_pWorld3D->ScreenScale();
+		}
+		return;
+	}
+	if(!m_pWorld3D->IsActive())
+		return;
+
+	const auto &&TextureInfo = [&](int Slot) {
+		COpenGLWorld3D::CTextureInfo Info;
+		if(Slot >= 0 && Slot < (int)m_vTextures.size() && m_vTextures[Slot].m_Tex != 0)
+		{
+			Info.m_Texture = m_vTextures[Slot].m_Tex;
+			Info.m_Width = m_vTextures[Slot].m_Width;
+			Info.m_Height = m_vTextures[Slot].m_Height;
+		}
+		return Info;
+	};
+	const auto &&SpriteTextures = [&](const C3DSprite &Sprite) {
+		COpenGLWorld3D::CSpriteTextures Textures;
+		Textures.m_Picture = TextureInfo(Sprite.m_Picture.m_Texture);
+		Textures.m_Shape = TextureInfo(Sprite.m_Shape.m_Texture);
+		Textures.m_Marking = TextureInfo(Sprite.m_Marking.m_Texture);
+		Textures.m_Eyes = TextureInfo(Sprite.m_Eyes.m_Texture);
+		return Textures;
+	};
+
+	switch(pCommand->m_Type)
+	{
+	case CCommandBuffer::ECommand3D::PASS:
+		m_pWorld3D->StartPass(pCommand->m_Pass);
+		RestoreStateAfter3D();
+		break;
+	case CCommandBuffer::ECommand3D::LAYER:
+		m_pWorld3D->SetLayer(pCommand->m_Layer);
+		break;
+	case CCommandBuffer::ECommand3D::SHADOWS:
+		m_pWorld3D->DrawShadows(pCommand->m_pShadows, pCommand->m_Num);
+		RestoreStateAfter3D();
+		break;
+	case CCommandBuffer::ECommand3D::SPRITES:
+		for(size_t i = 0; i < pCommand->m_Num; ++i)
+			m_pWorld3D->PrepareSprite(pCommand->m_pSprites[i], SpriteTextures(pCommand->m_pSprites[i]));
+		m_pWorld3D->BeginSprites();
+		for(size_t i = 0; i < pCommand->m_Num; ++i)
+			m_pWorld3D->DrawSprite(pCommand->m_pSprites[i], SpriteTextures(pCommand->m_pSprites[i]));
+		m_pWorld3D->EndSprites();
+		RestoreStateAfter3D();
+		break;
+	case CCommandBuffer::ECommand3D::END:
+		m_ViewportX = m_Viewport3DX;
+		m_ViewportY = m_Viewport3DY;
+		m_ClipScale = 1.0f;
+		m_pWorld3D->End();
+		RestoreStateAfter3D();
+		break;
+	case CCommandBuffer::ECommand3D::MAP:
+	case CCommandBuffer::ECommand3D::BEGIN:
+		break;
+	}
+#else
+	CCommandProcessorFragment_OpenGL::Cmd_Render3D(pCommand);
+#endif
 }
 
 #endif

@@ -1793,6 +1793,39 @@ set(EXPECTED_DATA
   menuimages/settings.png
   particles.png
   race_flag.png
+  shader/3d/antialias.frag
+  shader/3d/blur.frag
+  shader/3d/common.glsl
+  shader/3d/copy.frag
+  shader/3d/field.frag
+  shader/3d/field_enlarge.frag
+  shader/3d/field_fill.frag
+  shader/3d/field_flood.frag
+  shader/3d/field_holes.frag
+  shader/3d/field_mask.frag
+  shader/3d/field_reduce.frag
+  shader/3d/field_seed.frag
+  shader/3d/field_smooth.frag
+  shader/3d/final.frag
+  shader/3d/freeze.frag
+  shader/3d/full.vert
+  shader/3d/inflate.frag
+  shader/3d/inflate_distance.frag
+  shader/3d/inflate_paint.frag
+  shader/3d/inflate_rim.frag
+  shader/3d/inflate_seed.frag
+  shader/3d/inflate_smooth.frag
+  shader/3d/inflate_start.frag
+  shader/3d/inflate_way.frag
+  shader/3d/layer.frag
+  shader/3d/light.glsl
+  shader/3d/shadow.frag
+  shader/3d/shadow.vert
+  shader/3d/sides.frag
+  shader/3d/sprite.frag
+  shader/3d/sprite.vert
+  shader/3d/translucent.frag
+  shader/3d/world.frag
   shader/pipeline.frag
   shader/pipeline.vert
   shader/prim.frag
@@ -2074,7 +2107,7 @@ set(EXPECTED_DATA
   # tidy-alphabetical-end
 )
 
-set_glob(DATA GLOB_RECURSE "cfg;frag;json;map;otf;png;rules;ttc;ttf;txt;vert;wv" data ${EXPECTED_DATA})
+set_glob(DATA GLOB_RECURSE "cfg;frag;glsl;json;map;otf;png;rules;ttc;ttf;txt;vert;wv" data ${EXPECTED_DATA})
 
 ########################################################################
 # COPY DATA AND SHARED LIBS
@@ -2319,6 +2352,7 @@ set_src(ENGINE_INTERFACE GLOB src/engine
   ghost.h
   graphics.cpp
   graphics.h
+  graphics3d.h
   http.cpp
   http.h
   image.h
@@ -2582,6 +2616,8 @@ if(CLIENT)
     backend/opengl/opengl_sl.h
     backend/opengl/opengl_sl_program.cpp
     backend/opengl/opengl_sl_program.h
+    backend/opengl/opengl_world3d.cpp
+    backend/opengl/opengl_world3d.h
     backend/opengles/backend_opengles.cpp
     backend/opengles/backend_opengles3.cpp
     backend/opengles/backend_opengles3.h
@@ -2758,6 +2794,13 @@ if(CLIENT)
     components/touch_controls.h
     components/voting.cpp
     components/voting.h
+    components/world3d.cpp
+    components/world3d.h
+    components/world3d_map.cpp
+    components/world3d_map.h
+    components/world3d_objects.cpp
+    components/world3d_shape.cpp
+    components/world3d_shape.h
     gameclient.cpp
     gameclient.h
     laser_data.cpp
@@ -3387,6 +3430,7 @@ if(TOOLS)
           src/engine/client/backend/opengl/backend_opengl3.cpp
           src/engine/client/backend/opengl/opengl_sl.cpp
           src/engine/client/backend/opengl/opengl_sl_program.cpp
+          src/engine/client/backend/opengl/opengl_world3d.cpp
           src/engine/client/backend/glsl_shader_compiler.cpp
           src/engine/client/backend/backend_base.cpp
           src/engine/client/backend_threaded.cpp
@@ -3508,6 +3552,7 @@ if((GTEST_FOUND OR DOWNLOAD_GTEST) AND SERVER)
     uuid_test.cpp
     vmath_test.cpp
     windows_test.cpp
+    world3d_shape_test.cpp
     # tidy-alphabetical-end
   )
   set(TESTS_EXTRA
@@ -3523,6 +3568,8 @@ if((GTEST_FOUND OR DOWNLOAD_GTEST) AND SERVER)
     src/engine/client/sqlite.cpp
     src/game/client/components/censor.cpp
     src/game/client/components/censor.h
+    src/game/client/components/world3d_shape.cpp
+    src/game/client/components/world3d_shape.h
     # tidy-alphabetical-end
   )
 

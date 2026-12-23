@@ -1827,6 +1827,100 @@ void CGraphics_Threaded::RenderQuadContainerAsSpriteMultiple(int ContainerIndex,
 	}
 }
 
+bool CGraphics_Threaded::Is3DSupported() const
+{
+	return m_pBackend->Has3DRendering();
+}
+
+void CGraphics_Threaded::Set3DMap(int Width, int Height, C3DCell *pCells, uint8_t *pFreezeColors, uint8_t *pFreezeShapes)
+{
+	CCommandBuffer::SCommand_Render3D Cmd;
+	Cmd.m_Type = CCommandBuffer::ECommand3D::MAP;
+	Cmd.m_MapWidth = Width;
+	Cmd.m_MapHeight = Height;
+	Cmd.m_pMapCells = pCells;
+	Cmd.m_pMapFreezeColors = pFreezeColors;
+	Cmd.m_pMapFreezeShapes = pFreezeShapes;
+	AddCmd(Cmd);
+}
+
+void CGraphics_Threaded::Begin3D(const C3DFrame &Frame)
+{
+	CCommandBuffer::SCommand_Render3D Cmd;
+	Cmd.m_Type = CCommandBuffer::ECommand3D::BEGIN;
+	Cmd.m_pFrame = static_cast<C3DFrame *>(AllocCommandBufferData(sizeof(C3DFrame)));
+	AddCmd(Cmd, [&] {
+		Cmd.m_pFrame = static_cast<C3DFrame *>(m_pCommandBuffer->AllocData(sizeof(C3DFrame)));
+		return Cmd.m_pFrame != nullptr;
+	});
+	mem_copy(Cmd.m_pFrame, &Frame, sizeof(C3DFrame));
+}
+
+void CGraphics_Threaded::Start3DPass(E3DPass Pass)
+{
+	CCommandBuffer::SCommand_Render3D Cmd;
+	Cmd.m_Type = CCommandBuffer::ECommand3D::PASS;
+	Cmd.m_Pass = Pass;
+	AddCmd(Cmd);
+	m_pCommandBuffer->AddRenderCalls(1);
+}
+
+void CGraphics_Threaded::Set3DLayer(const C3DLayer &Layer)
+{
+	CCommandBuffer::SCommand_Render3D Cmd;
+	Cmd.m_Type = CCommandBuffer::ECommand3D::LAYER;
+	Cmd.m_Layer = Layer;
+	AddCmd(Cmd);
+}
+
+void CGraphics_Threaded::Render3DShadows(const C3DShadow *pShadows, size_t Num)
+{
+	if(Num == 0)
+		return;
+	const size_t Size = sizeof(C3DShadow) * Num;
+	CCommandBuffer::SCommand_Render3D Cmd;
+	Cmd.m_Type = CCommandBuffer::ECommand3D::SHADOWS;
+	Cmd.m_Num = Num;
+	Cmd.m_pShadows = static_cast<C3DShadow *>(AllocCommandBufferData(Size));
+	AddCmd(Cmd, [&] {
+		Cmd.m_pShadows = static_cast<C3DShadow *>(m_pCommandBuffer->AllocData(Size));
+		return Cmd.m_pShadows != nullptr;
+	});
+	mem_copy(Cmd.m_pShadows, pShadows, Size);
+	m_pCommandBuffer->AddRenderCalls(Num);
+}
+
+void CGraphics_Threaded::Render3DSprites(const C3DSprite *pSprites, size_t Num)
+{
+	// the data of one command must not become too large
+	static constexpr size_t MAX_SPRITES_PER_COMMAND = 512;
+	while(Num > 0)
+	{
+		const size_t NumCommand = std::min(Num, MAX_SPRITES_PER_COMMAND);
+		const size_t Size = sizeof(C3DSprite) * NumCommand;
+		CCommandBuffer::SCommand_Render3D Cmd;
+		Cmd.m_Type = CCommandBuffer::ECommand3D::SPRITES;
+		Cmd.m_Num = NumCommand;
+		Cmd.m_pSprites = static_cast<C3DSprite *>(AllocCommandBufferData(Size));
+		AddCmd(Cmd, [&] {
+			Cmd.m_pSprites = static_cast<C3DSprite *>(m_pCommandBuffer->AllocData(Size));
+			return Cmd.m_pSprites != nullptr;
+		});
+		mem_copy(Cmd.m_pSprites, pSprites, Size);
+		m_pCommandBuffer->AddRenderCalls(NumCommand);
+		pSprites += NumCommand;
+		Num -= NumCommand;
+	}
+}
+
+void CGraphics_Threaded::End3D()
+{
+	CCommandBuffer::SCommand_Render3D Cmd;
+	Cmd.m_Type = CCommandBuffer::ECommand3D::END;
+	AddCmd(Cmd);
+	m_pCommandBuffer->AddRenderCalls(1);
+}
+
 void *CGraphics_Threaded::AllocCommandBufferData(size_t AllocSize)
 {
 	void *pData = m_pCommandBuffer->AllocData(AllocSize);

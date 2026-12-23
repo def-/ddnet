@@ -16,6 +16,13 @@
 #include <optional>
 #include <vector>
 
+class C3DCell;
+class C3DFrame;
+class C3DLayer;
+class C3DShadow;
+class C3DSprite;
+enum class E3DPass;
+
 #define GRAPHICS_TYPE_UNSIGNED_BYTE 0x1401
 #define GRAPHICS_TYPE_UNSIGNED_SHORT 0x1403
 #define GRAPHICS_TYPE_INT 0x1404
@@ -410,6 +417,33 @@ public:
 	virtual bool Uses2DTextureArrays() = 0;
 	virtual int TextureLoadFlags() = 0;
 	virtual bool HasTextureArraysSupport() = 0;
+
+	/**
+	 * @return `true` if the world can be drawn with depth, see engine/graphics3d.h.
+	 */
+	virtual bool Is3DSupported() const = 0;
+	/**
+	 * Sets the properties of the tiles of the map for the 3D rendering.
+	 *
+	 * All arrays have to be allocated with `malloc` and are freed by this function. The map must not be
+	 * larger than @link MAX_3D_MAP_SIZE @endlink in both directions.
+	 *
+	 * @param Width Width of the map in tiles.
+	 * @param Height Height of the map in tiles.
+	 * @param pCells Properties of all tiles, row by row.
+	 * @param pFreezeColors Color of freeze as RGBA with one byte for each channel.
+	 * @param pFreezeShapes Picture with all shapes of freeze, see @link Freeze3DShape @endlink.
+	 */
+	virtual void Set3DMap(int Width, int Height, C3DCell *pCells, uint8_t *pFreezeColors, uint8_t *pFreezeShapes) = 0;
+	virtual void Begin3D(const C3DFrame &Frame) = 0;
+	virtual void Start3DPass(E3DPass Pass) = 0;
+	/**
+	 * Has to be called before the tiles and quads of a layer are drawn in a 3D pass.
+	 */
+	virtual void Set3DLayer(const C3DLayer &Layer) = 0;
+	virtual void Render3DShadows(const C3DShadow *pShadows, size_t Num) = 0;
+	virtual void Render3DSprites(const C3DSprite *pSprites, size_t Num) = 0;
+	virtual void End3D() = 0;
 
 	virtual const char *GetVendorString() = 0;
 	virtual const char *GetVersionString() = 0;

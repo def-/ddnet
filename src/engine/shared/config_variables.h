@@ -532,6 +532,7 @@ MACRO_CONFIG_INT(DbgRenderGroupClips, dbg_render_group_clips, 0, 0, 1, CFGFLAG_C
 MACRO_CONFIG_INT(DbgRenderQuadClips, dbg_render_quad_clips, 0, 0, 1, CFGFLAG_CLIENT, "Debug quad layer clipping")
 MACRO_CONFIG_INT(DbgRenderClusterClips, dbg_render_cluster_clips, 0, 0, 1, CFGFLAG_CLIENT, "Debug quad layer cluster clipping")
 MACRO_CONFIG_INT(DbgRenderTileClips, dbg_render_tile_clips, 0, 0, 1, CFGFLAG_CLIENT, "Debug tile layer clipping")
+MACRO_CONFIG_INT(Dbg3d, dbg_3d, 0, 0, 6, CFGFLAG_CLIENT, "Show an intermediate result of the 3D rendering (1 = terrain, 2 = its shape, 3 = distance, 4 = colors, 5 = surface, 6 = light)")
 MACRO_CONFIG_INT(DbgStress, dbg_stress, 0, 0, 1, CFGFLAG_DEBUG_CLIENT, "Stress systems (Debug build only)")
 MACRO_CONFIG_STR(DbgStressServer, dbg_stress_server, 32, "localhost", CFGFLAG_DEBUG_CLIENT, "Server to stress (Debug build only)")
 
@@ -673,6 +674,18 @@ MACRO_CONFIG_INT(SvResetPickups, sv_reset_pickups, 0, 0, 1, CFGFLAG_SERVER | CFG
 MACRO_CONFIG_INT(ClShowOthers, cl_show_others, 0, 0, 2, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Show players in other teams (2 to show own team only)")
 MACRO_CONFIG_INT(ClShowOthersAlpha, cl_show_others_alpha, 40, 0, 100, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Show players in other teams (alpha value, 0 invisible, 100 fully visible)")
 MACRO_CONFIG_INT(ClOverlayEntities, cl_overlay_entities, 0, 0, 100, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Overlay game tiles with a percentage of opacity")
+MACRO_CONFIG_INT(Cl3d, cl_3d, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Draw the world in 3D (only with the OpenGL 3.3 backend)")
+MACRO_CONFIG_INT(Cl3dTees, cl_3d_tees, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Draw tees, weapons and pickups as solid objects in the 3D world")
+MACRO_CONFIG_INT(Cl3dTilt, cl_3d_tilt, 8, -20, 20, CFGFLAG_CLIENT | CFGFLAG_SAVE, "How far above the center of the screen the eye is in the 3D world (in tiles)")
+MACRO_CONFIG_INT(Cl3dSway, cl_3d_sway, 60, 0, 200, CFGFLAG_CLIENT | CFGFLAG_SAVE, "How much the eye moves in the 3D world when moving and aiming (the plane of the game always stays in place)")
+MACRO_CONFIG_INT(Cl3dDepth, cl_3d_depth, 100, 20, 300, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Depth of the 3D world (in percent)")
+MACRO_CONFIG_INT(Cl3dScale, cl_3d_scale, 100, 25, 200, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Resolution of the 3D world (in percent of the resolution of the screen)")
+MACRO_CONFIG_INT(Cl3dShape, cl_3d_shape, 75, 20, 150, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Resolution of the shape of the terrain in the 3D world (in percent of the resolution of the screen)")
+MACRO_CONFIG_INT(Cl3dShadows, cl_3d_shadows, 100, 0, 100, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Strength of the shadows in the 3D world")
+MACRO_CONFIG_INT(Cl3dFreeze, cl_3d_freeze, 45, 0, 200, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Density of the ice that fills freeze in the 3D world")
+MACRO_CONFIG_INT(Cl3dGlow, cl_3d_glow, 100, 0, 200, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Strength of the glow around bright things in the 3D world")
+MACRO_CONFIG_INT(Cl3dBlur, cl_3d_blur, 0, 0, 100, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Blur of the background behind the 3D world")
+MACRO_CONFIG_INT(Cl3dAntialiasing, cl_3d_antialiasing, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Smooth the edges in the 3D world")
 MACRO_CONFIG_INT(ClShowQuads, cl_showquads, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Show background quads (only interesting for mappers, or if your system has extremely bad performance)")
 MACRO_CONFIG_COL(ClBackgroundColor, cl_background_color, 128, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Background color") // 0 0 128
 MACRO_CONFIG_COL(ClBackgroundEntitiesColor, cl_background_entities_color, 128, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Background (entities) color") // 0 0 128

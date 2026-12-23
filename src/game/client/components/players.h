@@ -15,6 +15,8 @@ class CPlayers : public CComponent
 	void RenderHand7(const CTeeRenderInfo *pInfo, vec2 HandPos, float HandAngle, float Alpha);
 
 	void RenderHand(const CTeeRenderInfo *pInfo, vec2 CenterPos, vec2 Dir, float AngleOffset, vec2 PostRotOffset, float Alpha);
+	void RenderWeapon(int Weapon, vec2 Pos, float Angle, bool Flipped, float Alpha);
+	void RenderTee(const CAnimState *pAnim, const CTeeRenderInfo *pInfo, int Emote, vec2 Dir, vec2 Pos, float Alpha);
 	void RenderPlayer(
 		const CScreenRect &ScreenRect,
 		const CNetObj_Character *pPrevChar,

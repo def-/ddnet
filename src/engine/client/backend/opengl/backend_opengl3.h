@@ -16,6 +16,7 @@ class CGLSLPrimitiveExProgram;
 class CGLSLQuadProgram;
 class CGLSLSpriteMultipleProgram;
 class CGLSLTextProgram;
+class COpenGLWorld3D;
 
 #define MAX_STREAM_BUFFER_COUNT 10
 
@@ -40,6 +41,17 @@ protected:
 	CGLSLSpriteMultipleProgram *m_pSpriteProgramMultiple;
 
 	TWGLuint m_LastProgramId;
+
+	// draws the world with depth, created when it is used for the first time
+	COpenGLWorld3D *m_pWorld3D = nullptr;
+	class IStorage *m_pStorage = nullptr;
+	SBackendCapabilities *m_pCapabilities = nullptr;
+	int m_Viewport3DX = 0;
+	int m_Viewport3DY = 0;
+
+	bool InitWorld3D();
+	void DestroyWorld3D();
+	void RestoreStateAfter3D();
 
 	TWGLuint m_aPrimitiveDrawVertexId[MAX_STREAM_BUFFER_COUNT];
 	TWGLuint m_PrimitiveDrawVertexIdTex3D;
@@ -111,6 +123,7 @@ protected:
 	void Cmd_RenderQuadContainer(const CCommandBuffer::SCommand_RenderQuadContainer *pCommand) override;
 	void Cmd_RenderQuadContainerEx(const CCommandBuffer::SCommand_RenderQuadContainerEx *pCommand) override;
 	void Cmd_RenderQuadContainerAsSpriteMultiple(const CCommandBuffer::SCommand_RenderQuadContainerAsSpriteMultiple *pCommand) override;
+	void Cmd_Render3D(const CCommandBuffer::SCommand_Render3D *pCommand) override;
 
 public:
 	CCommandProcessorFragment_OpenGL3_3() = default;

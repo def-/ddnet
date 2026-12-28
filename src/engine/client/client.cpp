@@ -5284,6 +5284,10 @@ int main(int argc, const char **argv)
 	// Do not automatically translate touch events to mouse events and vice versa.
 	SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
 	SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+
+	// Report keycodes of the active keyboard layout, inp_translated_keys looks them up in it.
+	SDL_SetHint(SDL_HINT_KEYCODE_OPTIONS, "none");
+
 #if defined(CONF_PLATFORM_ANDROID) || defined(CONF_PLATFORM_IOS)
 	SDL_SetHint(SDL_HINT_PEN_MOUSE_EVENTS, "0");
 #endif

@@ -20,8 +20,10 @@
 #include <chrono>
 #include <cstddef>
 #include <limits>
+#include <map>
 #include <tuple>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 using namespace std::chrono_literals;
@@ -331,6 +333,15 @@ private:
 	FT_Face m_SelectedFace = nullptr;
 	std::vector<FT_Face> m_vFallbackFaces;
 	std::vector<FT_Face> m_vFtFaces;
+
+	struct SEntityGlyph
+	{
+		int m_MetricsWidth = 0;
+		int m_Width = 0;
+		int m_Height = 0;
+		std::vector<uint8_t> m_vPixels;
+	};
+	std::map<std::pair<int, int>, SEntityGlyph> m_EntityGlyphs;
 
 	FT_Face GetFaceByName(const char *pFamilyName)
 	{
@@ -762,7 +773,36 @@ public:
 		return vec2(0.0f, 0.0f);
 	}
 
-	void UploadEntityLayerText(const CImageInfo &TextImage, int TexSubWidth, int TexSubHeight, const char *pText, int Length, float x, float y, int FontSize)
+	const SEntityGlyph &EntityGlyph(int Chr, int FontSize)
+	{
+		const auto [GlyphIt, Inserted] = m_EntityGlyphs.try_emplace({Chr, FontSize});
+		SEntityGlyph &Glyph = GlyphIt->second;
+		FT_Face Face;
+		if(!Inserted || GetCharGlyph(Chr, &Face, true) == 0)
+			return Glyph;
+
+		FT_Set_Pixel_Sizes(Face, 0, FontSize);
+		if(FT_Load_Char(Face, Chr, FT_LOAD_RENDER | FT_LOAD_NO_BITMAP))
+		{
+			log_debug("textrender", "Error loading glyph. Chr=%d", Chr);
+			return Glyph;
+		}
+
+		const FT_Bitmap *pBitmap = &Face->glyph->bitmap;
+		if(pBitmap->pixel_mode != FT_PIXEL_MODE_GRAY)
+		{
+			log_debug("textrender", "Error loading glyph, unsupported pixel mode. Chr=%d PixelMode=%d", Chr, pBitmap->pixel_mode);
+			return Glyph;
+		}
+
+		Glyph.m_MetricsWidth = Face->glyph->metrics.width >> 6;
+		Glyph.m_Width = pBitmap->width;
+		Glyph.m_Height = pBitmap->rows;
+		Glyph.m_vPixels.assign(pBitmap->buffer, pBitmap->buffer + pBitmap->width * pBitmap->rows);
+		return Glyph;
+	}
+
+	void UploadEntityLayerText(const CImageInfo &TextImage, int TexSubWidth, int TexSubHeight, const char *pText, int Length, int x, int y, int FontSize)
 	{
 		if(FontSize < 1)
 			return;
@@ -774,38 +814,13 @@ public:
 
 		while(pCurrent < pEnd)
 		{
-			const char *pTmp = pCurrent;
-			const int NextCharacter = str_utf8_decode(&pTmp);
-
+			const int NextCharacter = str_utf8_decode(&pCurrent);
 			if(NextCharacter)
 			{
-				FT_Face Face;
-				FT_UInt GlyphIndex = GetCharGlyph(NextCharacter, &Face, true);
-				if(GlyphIndex == 0)
+				const SEntityGlyph &Glyph = EntityGlyph(NextCharacter, FontSize);
+				for(int OffY = 0; OffY < Glyph.m_Height; ++OffY)
 				{
-					pCurrent = pTmp;
-					continue;
-				}
-
-				FT_Set_Pixel_Sizes(Face, 0, FontSize);
-				if(FT_Load_Char(Face, NextCharacter, FT_LOAD_RENDER | FT_LOAD_NO_BITMAP))
-				{
-					log_debug("textrender", "Error loading glyph. Chr=%d GlyphIndex=%u", NextCharacter, GlyphIndex);
-					pCurrent = pTmp;
-					continue;
-				}
-
-				const FT_Bitmap *pBitmap = &Face->glyph->bitmap;
-				if(pBitmap->pixel_mode != FT_PIXEL_MODE_GRAY)
-				{
-					log_debug("textrender", "Error loading glyph, unsupported pixel mode. Chr=%d GlyphIndex=%u PixelMode=%d", NextCharacter, GlyphIndex, pBitmap->pixel_mode);
-					pCurrent = pTmp;
-					continue;
-				}
-
-				for(unsigned OffY = 0; OffY < pBitmap->rows; ++OffY)
-				{
-					for(unsigned OffX = 0; OffX < pBitmap->width; ++OffX)
+					for(int OffX = 0; OffX < Glyph.m_Width; ++OffX)
 					{
 						const int ImgOffX = std::clamp(x + OffX + WidthLastChars, x, (x + TexSubWidth) - 1);
 						const int ImgOffY = std::clamp(y + OffY, y, (y + TexSubHeight) - 1);
@@ -814,13 +829,12 @@ public:
 						{
 							TextImage.m_pData[ImageOffset + i] = 255;
 						}
-						TextImage.m_pData[ImageOffset + PixelSize - 1] = pBitmap->buffer[OffY * pBitmap->width + OffX];
+						TextImage.m_pData[ImageOffset + PixelSize - 1] = Glyph.m_vPixels[OffY * Glyph.m_Width + OffX];
 					}
 				}
 
-				WidthLastChars += (pBitmap->width + 1);
+				WidthLastChars += Glyph.m_Width + 1;
 			}
-			pCurrent = pTmp;
 		}
 	}
 
@@ -2257,14 +2271,14 @@ public:
 		return TextContainer.m_BoundingBox;
 	}
 
-	void UploadEntityLayerText(const CImageInfo &TextImage, int TexSubWidth, int TexSubHeight, const char *pText, int Length, float x, float y, int FontSize) override
+	void UploadEntityLayerText(const CImageInfo &TextImage, int TexSubWidth, int TexSubHeight, const char *pText, int Length, int x, int y, int FontSize) override
 	{
 		m_pGlyphMap->UploadEntityLayerText(TextImage, TexSubWidth, TexSubHeight, pText, Length, x, y, FontSize);
 	}
 
 	int AdjustFontSize(const char *pText, int TextLength, int MaxSize, int MaxWidth) const override
 	{
-		const int WidthOfText = CalculateTextWidth(pText, TextLength, 0, 100);
+		const int WidthOfText = CalculateTextWidth(pText, TextLength, 100);
 
 		int FontSize = 100.0f / ((float)WidthOfText / (float)MaxWidth);
 		if(MaxSize > 0 && FontSize > MaxSize)
@@ -2300,37 +2314,19 @@ public:
 		return 0.0f;
 	}
 
-	int CalculateTextWidth(const char *pText, int TextLength, int FontWidth, int FontHeight) const override
+	int CalculateTextWidth(const char *pText, int TextLength, int FontSize) const override
 	{
-		if(m_pGlyphMap->DefaultFace() == nullptr)
-			return 0;
-
 		const char *pCurrent = pText;
 		const char *pEnd = pCurrent + TextLength;
 
 		int WidthOfText = 0;
-		FT_Set_Pixel_Sizes(m_pGlyphMap->DefaultFace(), FontWidth, FontHeight);
 		while(pCurrent < pEnd)
 		{
-			const char *pTmp = pCurrent;
-			const int NextCharacter = str_utf8_decode(&pTmp);
+			const int NextCharacter = str_utf8_decode(&pCurrent);
 			if(NextCharacter)
 			{
-#if FREETYPE_MAJOR >= 2 && FREETYPE_MINOR >= 7 && (FREETYPE_MINOR > 7 || FREETYPE_PATCH >= 1)
-				const FT_Int32 FTFlags = FT_LOAD_BITMAP_METRICS_ONLY | FT_LOAD_NO_BITMAP;
-#else
-				const FT_Int32 FTFlags = FT_LOAD_RENDER | FT_LOAD_NO_BITMAP;
-#endif
-				if(FT_Load_Char(m_pGlyphMap->DefaultFace(), NextCharacter, FTFlags))
-				{
-					log_debug("textrender", "Error loading glyph. Chr=%d", NextCharacter);
-					pCurrent = pTmp;
-					continue;
-				}
-
-				WidthOfText += (m_pGlyphMap->DefaultFace()->glyph->metrics.width >> 6) + 1;
+				WidthOfText += m_pGlyphMap->EntityGlyph(NextCharacter, FontSize).m_MetricsWidth + 1;
 			}
-			pCurrent = pTmp;
 		}
 
 		return WidthOfText;

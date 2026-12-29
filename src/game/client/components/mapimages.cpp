@@ -500,10 +500,10 @@ void CMapImages::UpdateEntityLayerText(CImageInfo &TextImage, int TextureSize, i
 	{
 		str_format(aBuf, sizeof(aBuf), "%d", CurrentNumber);
 
-		float x = (CurrentNumber % 16) * 64;
-		float y = (CurrentNumber / 16) * 64;
+		int x = (CurrentNumber % 16) * 64;
+		int y = (CurrentNumber / 16) * 64;
 
-		int ApproximateTextWidth = TextRender()->CalculateTextWidth(aBuf, DigitsCount, 0, UniversalSuitableFontSize);
+		int ApproximateTextWidth = TextRender()->CalculateTextWidth(aBuf, DigitsCount, UniversalSuitableFontSize);
 		int XOffSet = (MaxWidth - std::clamp(ApproximateTextWidth, 0, MaxWidth)) / 2;
 
 		TextRender()->UploadEntityLayerText(TextImage, (TextImage.m_Width / 16) - XOffSet, (TextImage.m_Height / 16) - YOffset, aBuf, DigitsCount, x + XOffSet, y + YOffset, UniversalSuitableFontSize);

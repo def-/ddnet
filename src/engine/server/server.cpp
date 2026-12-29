@@ -51,6 +51,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <memory>
 #include <vector>
 
 using namespace std::chrono_literals;
@@ -260,10 +261,8 @@ void CServer::CClient::Reset()
 CServer::CServer()
 {
 	m_pConfig = &g_Config;
-	for(int i = 0; i < MAX_CLIENTS; i++)
-		m_aDemoRecorder[i] = CDemoRecorder(&m_SnapshotDelta, true);
-	m_aDemoRecorder[RECORDER_MANUAL] = CDemoRecorder(&m_SnapshotDelta, false);
-	m_aDemoRecorder[RECORDER_AUTO] = CDemoRecorder(&m_SnapshotDelta, false);
+	for(int i = 0; i < NUM_RECORDERS; i++)
+		std::construct_at(&m_aDemoRecorder[i], &m_SnapshotDelta, i < MAX_CLIENTS);
 
 	m_pGameServer = nullptr;
 

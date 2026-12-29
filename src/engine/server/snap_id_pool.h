@@ -32,6 +32,7 @@ class CSnapIdPool
 
 	CID m_aIds[MAX_IDS];
 
+	int m_NumInitialized;
 	int m_FirstFree;
 	int m_FirstTimed;
 	int m_LastTimed;

@@ -118,8 +118,9 @@ private:
 		MAX_NETOBJSIZES = 64
 	};
 	short m_aItemSizes[MAX_NETOBJSIZES];
-	uint64_t m_aSnapshotDataRate[CSnapshot::MAX_TYPE + 1];
-	uint64_t m_aSnapshotDataUpdates[CSnapshot::MAX_TYPE + 1];
+	static constexpr int NUM_DATA_TYPES = 1024;
+	uint64_t m_aSnapshotDataRate[NUM_DATA_TYPES];
+	uint64_t m_aSnapshotDataUpdates[NUM_DATA_TYPES];
 	CData m_Empty;
 
 	static void UndiffItem(const int *pPast, const int *pDiff, int *pOut, int Size, uint64_t *pDataRate);
@@ -128,8 +129,8 @@ public:
 	static int DiffItem(const int *pPast, const int *pCurrent, int *pOut, int Size);
 	CSnapshotDelta();
 	CSnapshotDelta(const CSnapshotDelta &Old);
-	uint64_t GetDataRate(int Index) const { return m_aSnapshotDataRate[Index]; }
-	uint64_t GetDataUpdates(int Index) const { return m_aSnapshotDataUpdates[Index]; }
+	uint64_t GetDataRate(int Index) const { return m_aSnapshotDataRate[Index % NUM_DATA_TYPES]; }
+	uint64_t GetDataUpdates(int Index) const { return m_aSnapshotDataUpdates[Index % NUM_DATA_TYPES]; }
 	void SetStaticsize(int ItemType, size_t Size);
 	const CData *EmptyDelta() const;
 	int CreateDelta(const CSnapshot *pFrom, const CSnapshot *pTo, CSnapshotDeltaBuffer *pDstData);

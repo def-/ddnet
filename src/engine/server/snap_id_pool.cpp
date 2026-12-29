@@ -13,14 +13,8 @@ CSnapIdPool::CSnapIdPool()
 
 void CSnapIdPool::Reset()
 {
-	for(int i = 0; i < MAX_IDS; i++)
-	{
-		m_aIds[i].m_Next = i + 1;
-		m_aIds[i].m_State = ID_FREE;
-	}
-
-	m_aIds[MAX_IDS - 1].m_Next = -1;
-	m_FirstFree = 0;
+	m_NumInitialized = 0;
+	m_FirstFree = -1;
 	m_FirstTimed = -1;
 	m_LastTimed = -1;
 	m_Usage = 0;
@@ -53,12 +47,19 @@ std::optional<int> CSnapIdPool::NewId()
 		RemoveFirstTimeout();
 
 	int Id = m_FirstFree;
-	if(Id == -1)
+	if(Id != -1)
+	{
+		m_FirstFree = m_aIds[Id].m_Next;
+	}
+	else if(m_NumInitialized < MAX_IDS)
+	{
+		Id = m_NumInitialized++;
+	}
+	else
 	{
 		dbg_msg("server", "invalid id");
 		return std::nullopt;
 	}
-	m_FirstFree = m_aIds[m_FirstFree].m_Next;
 	m_aIds[Id].m_State = ID_ALLOCATED;
 	m_Usage++;
 	m_InUsage++;
@@ -76,7 +77,7 @@ void CSnapIdPool::FreeId(int Id)
 {
 	if(Id < 0)
 		return;
-	dbg_assert((size_t)Id < std::size(m_aIds), "id is out of range");
+	dbg_assert(Id < m_NumInitialized, "id is out of range");
 	dbg_assert(m_aIds[Id].m_State == ID_ALLOCATED, "id is not allocated");
 
 	m_InUsage--;

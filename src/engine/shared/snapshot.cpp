@@ -602,14 +602,14 @@ int CSnapshotDelta::UnpackDelta(const CSnapshot *pFrom, CSnapshotBuffer *pTo, co
 				return -207;
 			}
 			// we got an update so we need to apply the diff
-			UndiffItem(pFrom->GetItem(FromIndex)->Data(), pData, pNewData, ItemSize / sizeof(int32_t), &m_aSnapshotDataRate[Type]);
+			UndiffItem(pFrom->GetItem(FromIndex)->Data(), pData, pNewData, ItemSize / sizeof(int32_t), &m_aSnapshotDataRate[Type % NUM_DATA_TYPES]);
 		}
 		else // no previous, just copy the pData
 		{
 			mem_copy(pNewData, pData, ItemSize);
-			m_aSnapshotDataRate[Type] += ItemSize * 8;
+			m_aSnapshotDataRate[Type % NUM_DATA_TYPES] += ItemSize * 8;
 		}
-		m_aSnapshotDataUpdates[Type]++;
+		m_aSnapshotDataUpdates[Type % NUM_DATA_TYPES]++;
 
 		pData += ItemSize / sizeof(int32_t); // NOLINT(bugprone-sizeof-expression)
 	}

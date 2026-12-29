@@ -522,8 +522,7 @@ void CFutureLogger::Set(std::shared_ptr<ILogger> pLogger)
 	{
 		m_pLogger->Log(&Pending);
 	}
-	m_vPending.clear();
-	m_vPending.shrink_to_fit();
+	m_vPending = std::vector<CLogMessage>();
 }
 
 void CFutureLogger::Log(const CLogMessage *pMessage)

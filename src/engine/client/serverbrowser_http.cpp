@@ -302,6 +302,13 @@ void CChooseMaster::CJob::Run()
 			BestIndex = aRandomized[i];
 		}
 	}
+
+	{
+		const CLockScope LockScope(m_Lock);
+		m_pHead = nullptr;
+		m_pGet = nullptr;
+	}
+
 	if(BestIndex == -1)
 	{
 		log_error("serverbrowser_http", "WARNING: no usable masters found");

@@ -830,10 +830,10 @@ int CRenderLayerTile::CTileLayerVisuals::UploadTileBuffer(const std::vector<STil
 		return -1;
 
 	// All four vertices share the same data. The vertex shader selects the corner.
-	const size_t UploadDataSize = vTileVertices.size() * 4 * sizeof(STileVertex);
+	const size_t UploadDataSize = vTileVertices.size() * NUM_VERTICES_PER_TILE * sizeof(STileVertex);
 	auto *pUploadData = static_cast<STileVertex *>(malloc(UploadDataSize));
 	for(size_t i = 0; i < vTileVertices.size(); ++i)
-		std::fill_n(pUploadData + i * 4, 4, vTileVertices[i]);
+		std::fill_n(pUploadData + i * NUM_VERTICES_PER_TILE, NUM_VERTICES_PER_TILE, vTileVertices[i]);
 
 	SBufferContainerInfo ContainerInfo;
 	ContainerInfo.m_Stride = sizeof(STileVertex);

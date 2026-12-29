@@ -1226,7 +1226,10 @@ void CGameConsole::OnRender()
 	Ui()->MapScreen();
 
 	// background
-	Graphics()->TextureSet(g_pData->m_aImages[IMAGE_BACKGROUND_NOISE].m_Id);
+	if(g_Config.m_GfxHighDetail)
+		Graphics()->TextureSet(g_pData->m_aImages[IMAGE_BACKGROUND_NOISE].m_Id);
+	else
+		Graphics()->TextureClear();
 	Graphics()->QuadsBegin();
 	Graphics()->SetColor(aBackgroundColors[m_ConsoleType]);
 	Graphics()->QuadsSetSubset(0, 0, Screen.w / 80.0f, ConsoleHeight / 80.0f);

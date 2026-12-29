@@ -133,6 +133,7 @@ option(DISCORD_DYNAMIC "Enable discovering Discord rich presence libraries at ru
 option(PREFER_BUNDLED_LIBS "Prefer bundled libraries over system libraries" ${AUTO_DEPENDENCIES_DEFAULT})
 option(DEV "Don't generate stuff necessary for packaging, don't strip absolute paths from debug info, enable additional assertions" OFF)
 option(VULKAN "Enable the vulkan backend" ${AUTO_VULKAN_BACKEND})
+option(SOFTWARE_RENDERER "Render with the CPU instead of OpenGL or Vulkan" OFF)
 option(LOW_MEMORY "Use less memory: Load data when it is used, smaller buffers, 16 clients on the server" OFF)
 
 option(EXCEPTION_HANDLING "Enable crashdumps (only works with Windows)" OFF)
@@ -166,6 +167,10 @@ endif()
 
 if(TARGET_OS STREQUAL "emscripten")
   include(${PROJECT_SOURCE_DIR}/cmake/toolchains/Emscripten.toolchain)
+endif()
+
+if(SOFTWARE_RENDERER)
+  set(VULKAN OFF)
 endif()
 
 if(TEST_MYSQL)
@@ -604,7 +609,7 @@ find_package(Freetype)
 if(DOWNLOAD_GTEST)
   find_package(Git)
 endif()
-if(NOT(TARGET_OS STREQUAL "android" OR TARGET_OS STREQUAL "ios"))
+if(NOT(TARGET_OS STREQUAL "android" OR TARGET_OS STREQUAL "ios" OR SOFTWARE_RENDERER))
   find_package(GLEW)
 endif()
 find_package(EGL QUIET)
@@ -2596,6 +2601,10 @@ if(CLIENT)
     backend/opengles/gles_class_defines.h
     backend/opengles/opengles_sl.cpp
     backend/opengles/opengles_sl_program.cpp
+    backend/software/backend_software.cpp
+    backend/software/backend_software.h
+    backend/software/rasterizer.cpp
+    backend/software/rasterizer.h
     backend/vulkan/backend_vulkan.cpp
     backend/vulkan/backend_vulkan.h
     backend_egl.cpp
@@ -2652,6 +2661,9 @@ if(CLIENT)
     warning.cpp
     # tidy-alphabetical-end
   )
+  if(SOFTWARE_RENDERER)
+    list(FILTER ENGINE_CLIENT EXCLUDE REGEX "/backend/(opengl|opengles|vulkan)/")
+  endif()
   set_src(GAME_CLIENT GLOB_RECURSE src/game/client
     # tidy-alphabetical-start
     animstate.cpp
@@ -3498,6 +3510,7 @@ if((GTEST_FOUND OR DOWNLOAD_GTEST) AND SERVER)
     os_test.cpp
     packer_test.cpp
     prng_test.cpp
+    rasterizer_test.cpp
     replace_words_test.cpp
     score_test.cpp
     secure_random_test.cpp
@@ -3521,6 +3534,8 @@ if((GTEST_FOUND OR DOWNLOAD_GTEST) AND SERVER)
   )
   set(TESTS_EXTRA
     # tidy-alphabetical-start
+    src/engine/client/backend/software/rasterizer.cpp
+    src/engine/client/backend/software/rasterizer.h
     src/engine/client/blocklist_driver.cpp
     src/engine/client/blocklist_driver.h
     src/engine/client/serverbrowser.cpp
@@ -4291,6 +4306,9 @@ foreach(target ${TARGETS_OWN})
   endif()
   if(HEADLESS_CLIENT)
     target_compile_definitions(${target} PRIVATE CONF_HEADLESS_CLIENT)
+  endif()
+  if(SOFTWARE_RENDERER)
+    target_compile_definitions(${target} PRIVATE CONF_BACKEND_SOFTWARE)
   endif()
   if(LOW_MEMORY)
     target_compile_definitions(${target} PRIVATE CONF_LOW_MEMORY)

@@ -53,6 +53,9 @@ FLUSH PRIVILEGES;
 	You need to install the [Vulkan SDK](https://vulkan.lunarg.com/sdk/home) and set the `VULKAN_SDK` environment flag accordingly.
 	Default value is ON for Linux, and OFF for Windows and macOS.
 
+* **-DSOFTWARE_RENDERER=[ON|OFF]** <br>
+	Whether to render with the CPU instead of OpenGL or Vulkan. Default value is OFF.
+
 * **-DLOW_MEMORY=[ON|OFF]** <br>
 	Whether to use less memory by loading data when it is used and limiting servers to 16 players. Default value is OFF.
 

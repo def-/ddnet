@@ -340,7 +340,7 @@ IGraphics::CTextureHandle CGraphics_Threaded::LoadSpriteTexture(const CImageInfo
 	SpriteInfo.m_Format = FromImageInfo.m_Format;
 	SpriteInfo.Allocate();
 	SpriteInfo.CopyRectFrom(FromImageInfo, x, y, w, h, 0, 0);
-	return LoadTextureRawMove(SpriteInfo, 0, pSprite->m_pName);
+	return LoadTextureRawMove(SpriteInfo, TEXLOAD_SPRITE, pSprite->m_pName);
 }
 
 bool CGraphics_Threaded::IsImageSubFullyTransparent(const CImageInfo &FromImageInfo, int x, int y, int w, int h)
@@ -404,6 +404,8 @@ static CCommandBuffer::SCommand_Texture_Create LoadTextureCreateCommand(int Text
 		Cmd.m_Flags |= TextureFlag::TO_3D_TEXTURE;
 	if((Flags & IGraphics::TEXLOAD_NO_2D_TEXTURE) != 0)
 		Cmd.m_Flags |= TextureFlag::NO_2D_TEXTURE;
+	if((Flags & IGraphics::TEXLOAD_SPRITE) != 0)
+		Cmd.m_Flags |= TextureFlag::SPRITE;
 
 	return Cmd;
 }
@@ -2127,7 +2129,7 @@ int CGraphics_Threaded::IssueInit()
 		m_GLTileBufferingEnabled = m_pBackend->HasTileBuffering();
 		m_GLQuadBufferingEnabled = m_pBackend->HasQuadBuffering();
 		m_GLQuadContainerBufferingEnabled = m_pBackend->HasQuadContainerBuffering();
-		m_GLTextBufferingEnabled = (m_GLQuadContainerBufferingEnabled && m_pBackend->HasTextBuffering());
+		m_GLTextBufferingEnabled = m_pBackend->HasTextBuffering();
 		m_GLUses2DTextureArrays = m_pBackend->Uses2DTextureArrays();
 		m_GLHasTextureArraysSupport = m_pBackend->HasTextureArraysSupport();
 		m_ScreenHiDPIScale = m_ScreenWidth / (float)g_Config.m_GfxScreenWidth;

@@ -746,6 +746,11 @@ void CMenus::RenderLoadingDirect(const char *pCaption, const char *pContent, std
 	Graphics()->SetColor(1.0, 1.0, 1.0, 1.0);
 
 	Client()->UpdateAndSwap();
+
+#if defined(CONF_BACKEND_SOFTWARE)
+	const std::chrono::nanoseconds RenderEnd = time_get_nanoseconds();
+	m_LoadingState.m_LastRender = RenderEnd + 4 * (RenderEnd - Now);
+#endif
 }
 
 void CMenus::RenderLoading(const char *pCaption, const char *pContent, int IncreaseCounter)
@@ -2468,6 +2473,12 @@ void CMenus::RenderBackground()
 	const IGraphics::CQuadItem BackgroundQuadItem = IGraphics::CQuadItem(0, 0, ScreenWidth, ScreenHeight);
 	Graphics()->QuadsDrawTL(&BackgroundQuadItem, 1);
 	Graphics()->QuadsEnd();
+
+	if(!g_Config.m_GfxHighDetail)
+	{
+		Ui()->MapScreen();
+		return;
+	}
 
 	// render the tiles
 	Graphics()->TextureClear();

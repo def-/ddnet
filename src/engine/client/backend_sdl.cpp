@@ -1,6 +1,6 @@
 #include <base/detect.h>
 
-#ifndef CONF_BACKEND_OPENGL_ES
+#if !defined(CONF_BACKEND_OPENGL_ES) && !defined(CONF_BACKEND_SOFTWARE)
 #include <GL/glew.h>
 #endif
 
@@ -31,12 +31,16 @@
 #include "backend/null/backend_null.h"
 #endif
 
-#if !defined(CONF_BACKEND_OPENGL_ES)
+#if !defined(CONF_BACKEND_OPENGL_ES) && !defined(CONF_BACKEND_SOFTWARE)
 #include "backend/opengl/backend_opengl3.h"
 #endif
 
 #if defined(CONF_BACKEND_OPENGL_ES3) || defined(CONF_BACKEND_OPENGL_ES)
 #include "backend/opengles/backend_opengles3.h"
+#endif
+
+#if defined(CONF_BACKEND_SOFTWARE)
+#include "backend/software/backend_software.h"
 #endif
 
 #if defined(CONF_BACKEND_VULKAN)
@@ -237,6 +241,8 @@ CCommandProcessor_SDL_GL::CCommandProcessor_SDL_GL(EBackendType BackendType, int
 
 #if defined(CONF_HEADLESS_CLIENT)
 	m_pGLBackend = new CCommandProcessorFragment_Null();
+#elif defined(CONF_BACKEND_SOFTWARE)
+	m_pGLBackend = new CCommandProcessorFragment_Software();
 #else
 	if(BackendType == BACKEND_TYPE_OPENGL_ES)
 	{
@@ -308,7 +314,7 @@ static bool BackendInitGlew(EBackendType BackendType, int &GlewMajor, int &GlewM
 {
 	if(BackendType == BACKEND_TYPE_OPENGL)
 	{
-#if !defined(CONF_BACKEND_OPENGL_ES)
+#if !defined(CONF_BACKEND_OPENGL_ES) && !defined(CONF_BACKEND_SOFTWARE)
 		// Support graphic cards that are pretty old (and Linux)
 		glewExperimental = GL_TRUE;
 #ifdef CONF_GLEW_HAS_CONTEXT_INIT
@@ -598,6 +604,8 @@ EBackendType CGraphicsBackend_SDL_GL::DetectBackend()
 		else if(str_comp_nocase(pConfBackend, "OpenGL") == 0)
 			RetBackendType = BACKEND_TYPE_OPENGL;
 	}
+#elif defined(CONF_BACKEND_SOFTWARE)
+	RetBackendType = BACKEND_TYPE_SOFTWARE;
 #else
 	RetBackendType = BACKEND_TYPE_OPENGL;
 #endif
@@ -781,7 +789,7 @@ bool CGraphicsBackend_SDL_GL::GetDriverVersion(EGraphicsDriverAgeType DriverAgeT
 	if(BackendType == BACKEND_TYPE_OPENGL)
 	{
 		pName = "OpenGL";
-#ifndef CONF_BACKEND_OPENGL_ES
+#if !defined(CONF_BACKEND_OPENGL_ES) && !defined(CONF_BACKEND_SOFTWARE)
 		if(DriverAgeType == GRAPHICS_DRIVER_AGE_TYPE_LEGACY)
 		{
 			Major = 1;
@@ -1069,6 +1077,9 @@ int CGraphicsBackend_SDL_GL::Init(const char *pName, int *pScreen, int *pWidth, 
 	case BACKEND_TYPE_VULKAN:
 		pBackendName = "Vulkan";
 		break;
+	case BACKEND_TYPE_SOFTWARE:
+		pBackendName = "Software";
+		break;
 	default:
 		dbg_assert_failed("Invalid m_BackendType: %d", m_BackendType);
 	}
@@ -1143,7 +1154,10 @@ int CGraphicsBackend_SDL_GL::Init(const char *pName, int *pScreen, int *pWidth, 
 
 	// set flags
 	SDL_WindowFlags SdlFlags = SDL_WINDOW_MOUSE_GRABBED | SDL_WINDOW_INPUT_FOCUS | SDL_WINDOW_MOUSE_FOCUS | SDL_WINDOW_HIGH_PIXEL_DENSITY;
-	SdlFlags |= (IsOpenGLFamilyBackend) ? SDL_WINDOW_OPENGL : SDL_WINDOW_VULKAN;
+	if(IsOpenGLFamilyBackend)
+		SdlFlags |= SDL_WINDOW_OPENGL;
+	else if(m_BackendType == BACKEND_TYPE_VULKAN)
+		SdlFlags |= SDL_WINDOW_VULKAN;
 	if(Flags & IGraphicsBackend::INITFLAG_RESIZABLE)
 		SdlFlags |= SDL_WINDOW_RESIZABLE;
 	if(Flags & IGraphicsBackend::INITFLAG_BORDERLESS)

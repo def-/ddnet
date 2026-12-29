@@ -25,9 +25,7 @@ class IStorage;
 
 // ------------ CGraphicsBackend_Threaded
 
-// Run everything single threaded when compiling for Emscripten, as context binding does not work outside of the main thread with SDL2.
-// TODO SDL3: Check if SDL3 supports threaded graphics and PROXY_TO_PTHREAD, OFFSCREENCANVAS_SUPPORT and OFFSCREEN_FRAMEBUFFER correctly.
-#if !defined(CONF_PLATFORM_EMSCRIPTEN)
+#if !defined(CONF_GRAPHICS_SINGLE_THREADED)
 void CGraphicsBackend_Threaded::ThreadFunc(void *pUser)
 {
 	auto *pSelf = (CGraphicsBackend_Threaded *)pUser;
@@ -65,7 +63,7 @@ CGraphicsBackend_Threaded::CGraphicsBackend_Threaded(TTranslateFunc &&TranslateF
 {
 	m_pProcessor = nullptr;
 	m_Shutdown = true;
-#if !defined(CONF_PLATFORM_EMSCRIPTEN)
+#if !defined(CONF_GRAPHICS_SINGLE_THREADED)
 	m_pBuffer = nullptr;
 	m_BufferInProcess.store(false, std::memory_order_relaxed);
 #endif
@@ -76,7 +74,7 @@ void CGraphicsBackend_Threaded::StartProcessor(ICommandProcessor *pProcessor)
 	dbg_assert(m_Shutdown, "Processor was already not shut down.");
 	m_Shutdown = false;
 	m_pProcessor = pProcessor;
-#if !defined(CONF_PLATFORM_EMSCRIPTEN)
+#if !defined(CONF_GRAPHICS_SINGLE_THREADED)
 	std::unique_lock<std::mutex> Lock(m_BufferSwapMutex);
 	m_pThread = thread_init(ThreadFunc, this, "Graphics thread");
 	// wait for the thread to start
@@ -88,7 +86,7 @@ void CGraphicsBackend_Threaded::StopProcessor()
 {
 	dbg_assert(!m_Shutdown, "Processor was already shut down.");
 	m_Shutdown = true;
-#if defined(CONF_PLATFORM_EMSCRIPTEN)
+#if defined(CONF_GRAPHICS_SINGLE_THREADED)
 	m_Warning = m_pProcessor->GetWarning();
 #else
 	{
@@ -103,7 +101,7 @@ void CGraphicsBackend_Threaded::StopProcessor()
 void CGraphicsBackend_Threaded::RunBuffer(CCommandBuffer *pBuffer)
 {
 	SGfxErrorContainer Error;
-#if defined(CONF_PLATFORM_EMSCRIPTEN)
+#if defined(CONF_GRAPHICS_SINGLE_THREADED)
 	Error = m_pProcessor->GetError();
 	if(Error.m_ErrorType == GFX_ERROR_TYPE_NONE)
 	{
@@ -141,7 +139,7 @@ void CGraphicsBackend_Threaded::RunBufferSingleThreadedUnsafe(CCommandBuffer *pB
 
 bool CGraphicsBackend_Threaded::IsIdle() const
 {
-#if defined(CONF_PLATFORM_EMSCRIPTEN)
+#if defined(CONF_GRAPHICS_SINGLE_THREADED)
 	return true;
 #else
 	return !m_BufferInProcess.load(std::memory_order_relaxed);
@@ -150,7 +148,7 @@ bool CGraphicsBackend_Threaded::IsIdle() const
 
 void CGraphicsBackend_Threaded::WaitForIdle()
 {
-#if !defined(CONF_PLATFORM_EMSCRIPTEN)
+#if !defined(CONF_GRAPHICS_SINGLE_THREADED)
 	std::unique_lock<std::mutex> Lock(m_BufferSwapMutex);
 #if defined(CONF_PLATFORM_MACOS)
 	while(!m_BufferSwapCond.wait_for(Lock, std::chrono::milliseconds(1), [this]() { return m_pBuffer == nullptr; }))

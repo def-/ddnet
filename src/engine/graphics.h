@@ -49,6 +49,12 @@ struct STileVertex
 };
 static_assert(sizeof(STileVertex) == 4);
 
+#if defined(CONF_BACKEND_SOFTWARE)
+inline constexpr size_t NUM_VERTICES_PER_TILE = 1;
+#else
+inline constexpr size_t NUM_VERTICES_PER_TILE = 4;
+#endif
+
 struct STileLayerDrawInfo
 {
 	unsigned int m_FirstIndex;
@@ -159,6 +165,7 @@ enum EBackendType
 	BACKEND_TYPE_OPENGL = 0,
 	BACKEND_TYPE_OPENGL_ES,
 	BACKEND_TYPE_VULKAN,
+	BACKEND_TYPE_SOFTWARE,
 
 	// special value to tell the backend to identify the current backend
 	BACKEND_TYPE_AUTO,
@@ -270,6 +277,7 @@ public:
 		TEXLOAD_TO_3D_TEXTURE = 1 << 0,
 		TEXLOAD_TO_2D_ARRAY_TEXTURE = 1 << 1,
 		TEXLOAD_NO_2D_TEXTURE = 1 << 2,
+		TEXLOAD_SPRITE = 1 << 3,
 	};
 
 	class CTextureHandle

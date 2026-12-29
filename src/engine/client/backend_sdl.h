@@ -48,6 +48,12 @@ public:
 };
 #endif
 
+// Run everything single threaded when compiling for Emscripten, as context binding does not work outside of the main thread with SDL2.
+// TODO SDL3: Check if SDL3 supports threaded graphics and PROXY_TO_PTHREAD, OFFSCREENCANVAS_SUPPORT and OFFSCREEN_FRAMEBUFFER correctly.
+#if defined(CONF_PLATFORM_EMSCRIPTEN) || defined(CONF_BACKEND_SOFTWARE)
+#define CONF_GRAPHICS_SINGLE_THREADED
+#endif
+
 // basic threaded backend, abstract, missing init and shutdown functions
 class CGraphicsBackend_Threaded : public IGraphicsBackend
 {
@@ -91,7 +97,7 @@ protected:
 private:
 	ICommandProcessor *m_pProcessor;
 	std::atomic_bool m_Shutdown;
-#if !defined(CONF_PLATFORM_EMSCRIPTEN)
+#if !defined(CONF_GRAPHICS_SINGLE_THREADED)
 	std::mutex m_BufferSwapMutex;
 	std::condition_variable m_BufferSwapCond;
 	CCommandBuffer *m_pBuffer;

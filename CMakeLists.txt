@@ -86,6 +86,8 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Android")
   set(TARGET_OS "android")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
   set(TARGET_OS "emscripten")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "DOS")
+  set(TARGET_OS "dos")
 endif()
 
 include(CheckCCompilerFlag)
@@ -110,8 +112,15 @@ set(AUTO_VULKAN_BACKEND ON)
 if(TARGET_OS STREQUAL "windows")
   set(AUTO_DEPENDENCIES_DEFAULT ON)
   set(AUTO_VULKAN_BACKEND OFF)
-elseif(TARGET_OS STREQUAL "mac")
+elseif(TARGET_OS STREQUAL "mac" OR TARGET_OS STREQUAL "dos")
   set(AUTO_VULKAN_BACKEND OFF)
+endif()
+
+set(AUTO_LOW_MEMORY OFF)
+set(AUTO_SOFTWARE_RENDERER OFF)
+if(TARGET_OS STREQUAL "dos")
+  set(AUTO_LOW_MEMORY ON)
+  set(AUTO_SOFTWARE_RENDERER ON)
 endif()
 
 option(WEBSOCKETS "Enable websockets support" OFF)
@@ -133,8 +142,8 @@ option(DISCORD_DYNAMIC "Enable discovering Discord rich presence libraries at ru
 option(PREFER_BUNDLED_LIBS "Prefer bundled libraries over system libraries" ${AUTO_DEPENDENCIES_DEFAULT})
 option(DEV "Don't generate stuff necessary for packaging, don't strip absolute paths from debug info, enable additional assertions" OFF)
 option(VULKAN "Enable the vulkan backend" ${AUTO_VULKAN_BACKEND})
-option(SOFTWARE_RENDERER "Render with the CPU instead of OpenGL or Vulkan" OFF)
-option(LOW_MEMORY "Use less memory: Load data when it is used, smaller buffers, 16 clients on the server" OFF)
+option(SOFTWARE_RENDERER "Render with the CPU instead of OpenGL or Vulkan" ${AUTO_SOFTWARE_RENDERER})
+option(LOW_MEMORY "Use less memory: Load data when it is used, smaller buffers, 16 clients on the server" ${AUTO_LOW_MEMORY})
 
 option(EXCEPTION_HANDLING "Enable crashdumps (only works with Windows)" OFF)
 option(IPO "Enable interprocedural optimizations" OFF)
@@ -167,6 +176,14 @@ endif()
 
 if(TARGET_OS STREQUAL "emscripten")
   include(${PROJECT_SOURCE_DIR}/cmake/toolchains/Emscripten.toolchain)
+endif()
+
+if(TARGET_OS STREQUAL "dos")
+  set(SECURITY_COMPILER_FLAGS OFF)
+  set(VIDEORECORDER OFF)
+  if(CLIENT)
+    set(SERVER ON)
+  endif()
 endif()
 
 if(SOFTWARE_RENDERER)
@@ -213,7 +230,11 @@ if(NOT "${CMAKE_CURRENT_BINARY_DIR}" STREQUAL "${CMAKE_CURRENT_SOURCE_DIR}")
   file(REMOVE ${CMAKE_CURRENT_BINARY_DIR}/src/game/version.h)
 endif()
 
-set(SERVER_EXECUTABLE DDNet-Server CACHE STRING "Name of the built server executable")
+if(TARGET_OS STREQUAL "dos")
+  set(SERVER_EXECUTABLE DDNetSrv CACHE STRING "Name of the built server executable")
+else()
+  set(SERVER_EXECUTABLE DDNet-Server CACHE STRING "Name of the built server executable")
+endif()
 set(CLIENT_EXECUTABLE DDNet CACHE STRING "Name of the built client executable")
 set(BUNDLE_IDENTIFIER "org.ddnet.client" CACHE STRING "Bundle identifier of the client")
 
@@ -356,6 +377,10 @@ if(NOT MSVC AND NOT HAIKU)
   # in registers but keep them at higher accuracy.
   if(TARGET_ARCH STREQUAL "x86")
     add_cxx_compiler_flag_if_supported(OUR_FLAGS -ffloat-store)
+  endif()
+
+  if(TARGET_OS STREQUAL "dos")
+    add_cxx_compiler_flag_if_supported(OUR_FLAGS -fno-math-errno)
   endif()
 
   # We assume that char is signed in various places in the code. In particular,
@@ -627,7 +652,9 @@ find_package(Opus)
 find_package(Opusfile)
 find_package(PNG)
 find_package(Python3)
-find_package(Rust)
+if(NOT TARGET_OS STREQUAL "dos")
+  find_package(Rust)
+endif()
 find_package(SDL3)
 find_package(SQLite3)
 if(DISCORD)
@@ -648,6 +675,11 @@ endif()
 
 if(EXCEPTION_HANDLING)
   find_package(Crashdump)
+endif()
+
+if(TARGET_OS STREQUAL "dos")
+  find_file(CWSDPMI CWSDPMI.EXE PATHS /bin)
+  find_package(Watt32)
 endif()
 
 if(SECURITY_COMPILER_FLAGS)
@@ -739,7 +771,7 @@ endif()
 if(NOT(Python3_FOUND))
   message(SEND_ERROR "You must install Python to compile ${CMAKE_PROJECT_NAME}")
 endif()
-if(NOT(RUST_FOUND))
+if(NOT(RUST_FOUND) AND NOT TARGET_OS STREQUAL "dos")
   message(SEND_ERROR "You must install Rust and Cargo to compile ${CMAKE_PROJECT_NAME}")
 endif()
 if(NOT(SQLite3_FOUND))
@@ -800,6 +832,10 @@ if(NOT(GTEST_FOUND))
   else()
     message(STATUS "To run the tests, you have to install GTest")
   endif()
+endif()
+
+if(TARGET_OS STREQUAL "dos" AND NOT(WATT32_FOUND))
+  message(SEND_ERROR "You must install Watt-32 to compile ${CMAKE_PROJECT_NAME} for DOS")
 endif()
 
 if(CLIENT AND VULKAN AND NOT(VULKAN_FOUND))
@@ -909,6 +945,11 @@ elseif(TARGET_OS STREQUAL "emscripten")
   set(PLATFORM_LIBS)
   list(APPEND PLATFORM_LIBS rt) # clock_gettime for glibc < 2.17
   list(APPEND PLATFORM_LIBS dl) # for Rust
+elseif(TARGET_OS STREQUAL "dos")
+  set(PLATFORM_CLIENT src/dos/client.cpp src/dos/module.h src/dos/process.cpp)
+  set(PLATFORM_CLIENT_LIBS)
+  set(PLATFORM_CLIENT_INCLUDE_DIRS)
+  set(PLATFORM_LIBS mbedtls mbedx509 mbedcrypto ${WATT32_LIBRARIES})
 else()
   find_package(Notify)
   find_package(OpenGL)
@@ -1067,6 +1108,9 @@ set_glob(RUST_MASTERSRV GLOB "rs;toml" src/mastersrv/src
   # tidy-alphabetical-end
 )
 
+if(TARGET_OS STREQUAL "dos")
+  set(RUST_BRIDGE_SHARED src/dos/rust_stubs.cpp)
+endif()
 add_library(rust-bridge-shared EXCLUDE_FROM_ALL OBJECT ${RUST_BRIDGE_SHARED})
 list(APPEND TARGETS_OWN rust-bridge-shared)
 
@@ -2181,6 +2225,12 @@ function(generate_maps output_file script_parameter)
 endfunction()
 
 file(MAKE_DIRECTORY "${PROJECT_BINARY_DIR}/src/generated/")
+if(TARGET_OS STREQUAL "dos")
+  execute_process(COMMAND ${Python3_EXECUTABLE} scripts/dos/cacert.py other/cacert.pem
+    WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+    OUTPUT_FILE ${PROJECT_BINARY_DIR}/src/generated/cacert.h
+  )
+endif()
 execute_process(COMMAND git rev-parse --git-dir
   ERROR_QUIET
   WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
@@ -2534,6 +2584,9 @@ set(LIBS
   # on it.
   ${CMAKE_THREAD_LIBS_INIT}
 )
+if(TARGET_OS STREQUAL "dos")
+  list(REMOVE_ITEM LIBS rust_engine_shared)
+endif()
 
 # Targets
 add_library(engine-gfx EXCLUDE_FROM_ALL OBJECT ${ENGINE_GFX})
@@ -3304,6 +3357,33 @@ if(SERVER)
   list(APPEND TARGETS_OWN game-server)
   list(APPEND TARGETS_LINK game-server)
 
+  if(TARGET_OS STREQUAL "dos" AND CLIENT)
+    set(SERVER_MODULE "${PROJECT_BINARY_DIR}/server.mod")
+    set(SERVER_MODULE_IMPORTS "${PROJECT_BINARY_DIR}/src/generated/module_imports.cpp")
+    add_library(server-module-main OBJECT src/dos/module.cpp src/dos/module.h src/engine/server/main.cpp)
+    list(APPEND TARGETS_OWN server-module-main)
+    set(SERVER_MODULE_OBJECTS
+      ${DEPS}
+      $<TARGET_OBJECTS:engine-shared>
+      $<TARGET_OBJECTS:game-server-without-main>
+      $<TARGET_OBJECTS:game-shared>
+      $<TARGET_OBJECTS:rust-bridge-shared>
+      $<TARGET_OBJECTS:server-module-main>
+    )
+    set(SERVER_MODULE_OBJECTS "$<FILTER:${SERVER_MODULE_OBJECTS},EXCLUDE,\\.gch>")
+    add_custom_command(OUTPUT ${SERVER_MODULE} ${SERVER_MODULE_IMPORTS}
+      COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/dos/module.py
+        --compiler ${CMAKE_CXX_COMPILER}
+        --output ${SERVER_MODULE}
+        --imports ${SERVER_MODULE_IMPORTS}
+        "${SERVER_MODULE_OBJECTS}"
+      DEPENDS ${PROJECT_SOURCE_DIR}/scripts/dos/module.py "${SERVER_MODULE_OBJECTS}"
+      COMMAND_EXPAND_LISTS
+      VERBATIM
+    )
+    target_sources(game-client PRIVATE ${SERVER_MODULE_IMPORTS})
+  endif()
+
   if(TARGET_OS AND TARGET_OS STREQUAL "mac")
     set(SERVER_LAUNCHER_SRC src/macos/server.mm)
     add_executable(game-server-launcher ${SERVER_LAUNCHER_SRC})
@@ -3749,6 +3829,9 @@ if(TARGET_OS AND TARGET_BITS)
   elseif(TARGET_OS STREQUAL "mac")
     set(CPACK_SYSTEM_NAME "macos")
     set(CPACK_GENERATOR DMG)
+  elseif(TARGET_OS STREQUAL "dos")
+    set(CPACK_SYSTEM_NAME "dos")
+    set(CPACK_GENERATOR ZIP)
   endif()
 endif()
 
@@ -3840,6 +3923,11 @@ set(CPACK_GEN_FILES
 
 if(TARGET_OS STREQUAL "windows")
   list(APPEND CPACK_FILES other/config_directory.bat)
+elseif(TARGET_OS STREQUAL "dos")
+  list(APPEND CPACK_FILES other/dos/readme.txt other/dos/wattcp.cfg)
+  if(TARGET server-module-main)
+    list(APPEND CPACK_GEN_FILES server.mod)
+  endif()
 elseif(NOT TARGET_OS STREQUAL "emscripten")
   list(APPEND CPACK_FILES other/config_directory.sh)
 endif()
@@ -4065,6 +4153,18 @@ foreach(ext zip tar.gz tar.xz)
   string(REPLACE . _ EXT_SLUG ${ext})
 
   set(TMPDIR pack_${CPACK_PACKAGE_FILE_NAME}_${EXT_SLUG}/${CPACK_PACKAGE_FILE_NAME})
+  set(PACKAGE_DIR ${CPACK_PACKAGE_FILE_NAME})
+  set(SHORT_NAMES_COMMANDS)
+  set(STRIP_EXECUTABLE strip)
+  if(TARGET_OS STREQUAL "dos")
+    set(PACKAGE_DIR DDNET)
+    set(SHORT_NAMES_COMMANDS
+      COMMAND ${CMAKE_COMMAND} -E copy ${CWSDPMI} ${TMPDIR}/
+      COMMAND ${CMAKE_COMMAND} -E remove_directory ${TMPDIR}/../${PACKAGE_DIR}
+      COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/dos/longnames.py ${TMPDIR} ${TMPDIR}/../${PACKAGE_DIR}
+    )
+    set(STRIP_EXECUTABLE ${CMAKE_STRIP})
+  endif()
 
   set(COPY_FILE_COMMANDS)
   set(COPY_DIR_COMMANDS)
@@ -4089,7 +4189,7 @@ foreach(ext zip tar.gz tar.xz)
       list(APPEND COPY_TARGET_COMMANDS COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:${target}> ${TMPDIR}/)
     endif()
     if(CPACK_STRIP_FILES)
-      list(APPEND STRIP_TARGET_COMMANDS COMMAND strip -s ${TMPDIR}/$<TARGET_FILE_NAME:${target}>)
+      list(APPEND STRIP_TARGET_COMMANDS COMMAND ${STRIP_EXECUTABLE} -s ${TMPDIR}/$<TARGET_FILE_NAME:${target}>)
     endif()
   endforeach()
 
@@ -4107,7 +4207,8 @@ foreach(ext zip tar.gz tar.xz)
     ${COPY_DIR_COMMANDS}
     ${COPY_TARGET_COMMANDS}
     ${STRIP_TARGET_COMMANDS}
-    COMMAND ${CMAKE_COMMAND} -E chdir pack_${CPACK_PACKAGE_FILE_NAME}_${EXT_SLUG} ${CMAKE_COMMAND} -E tar ${TAR_MODE} ../${CPACK_PACKAGE_FILE_NAME}.${ext} ${TAR_EXTRA_ARGS} -- ${CPACK_PACKAGE_FILE_NAME}/
+    ${SHORT_NAMES_COMMANDS}
+    COMMAND ${CMAKE_COMMAND} -E chdir pack_${CPACK_PACKAGE_FILE_NAME}_${EXT_SLUG} ${CMAKE_COMMAND} -E tar ${TAR_MODE} ../${CPACK_PACKAGE_FILE_NAME}.${ext} ${TAR_EXTRA_ARGS} -- ${PACKAGE_DIR}/
     DEPENDS ${CPACK_TARGETS}
   )
   add_custom_target(package_${EXT_SLUG} DEPENDS ${CPACK_PACKAGE_FILE_NAME}.${ext})
@@ -4115,7 +4216,7 @@ foreach(ext zip tar.gz tar.xz)
 endforeach()
 
 set(PACKAGE_DEFAULT tar_xz)
-if(TARGET_OS STREQUAL "windows")
+if(TARGET_OS STREQUAL "windows" OR TARGET_OS STREQUAL "dos")
   set(PACKAGE_DEFAULT zip)
 elseif(TARGET_OS STREQUAL "mac")
   set(PACKAGE_DEFAULT dmg)
@@ -4234,7 +4335,11 @@ endif()
 foreach(target ${TARGETS_OWN})
   set_property(TARGET ${target} PROPERTY CXX_STANDARD 20)
   set_property(TARGET ${target} PROPERTY CXX_STANDARD_REQUIRED ON)
-  set_property(TARGET ${target} PROPERTY CXX_EXTENSIONS OFF)
+  if(TARGET_OS STREQUAL "dos")
+    set_property(TARGET ${target} PROPERTY CXX_EXTENSIONS ON)
+  else()
+    set_property(TARGET ${target} PROPERTY CXX_EXTENSIONS OFF)
+  endif()
   set_property(TARGET ${target} PROPERTY OBJCXX_STANDARD 20)
   set_property(TARGET ${target} PROPERTY OBJCXX_STANDARD_REQUIRED ON)
   set_property(TARGET ${target} PROPERTY OBJCXX_EXTENSIONS OFF)
@@ -4258,6 +4363,10 @@ foreach(target ${TARGETS_OWN})
     target_compile_definitions(${target} PRIVATE _WIN32_WINNT=0x0600) # Minimum OS version (old macro, both must be defined)
     target_compile_definitions(${target} PRIVATE UNICODE) # Windows headers
     target_compile_definitions(${target} PRIVATE _UNICODE) # C-runtime
+  endif()
+  if(TARGET_OS STREQUAL "dos")
+    target_include_directories(${target} SYSTEM PRIVATE ${WATT32_INCLUDE_DIRS})
+    target_compile_definitions(${target} PRIVATE WATT32_NO_OLDIES)
   endif()
   if(OUR_FLAGS_OWN)
     target_compile_options(${target} PRIVATE ${OUR_FLAGS_OWN})

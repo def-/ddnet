@@ -20,6 +20,31 @@
 
 #include <curl/curl.h>
 
+#if defined(CONF_PLATFORM_DOS)
+#include <mbedtls/ssl.h>
+
+using namespace std::string_view_literals;
+
+static constexpr std::string_view CA_CERTIFICATES[] = {
+#include <generated/cacert.h>
+};
+
+static CURLcode UseCaCertificates(CURL *pHandle, void *pConfig, void *pUser)
+{
+	static mbedtls_x509_crt s_Certificates;
+	if(s_Certificates.version == 0)
+	{
+		for(const std::string_view &Certificate : CA_CERTIFICATES)
+		{
+			const int Result = mbedtls_x509_crt_parse_der_nocopy(&s_Certificates, reinterpret_cast<const unsigned char *>(Certificate.data()), Certificate.size());
+			dbg_assert(Result == 0, "Invalid CA certificate");
+		}
+	}
+	mbedtls_ssl_conf_ca_chain(static_cast<mbedtls_ssl_config *>(pConfig), &s_Certificates, nullptr);
+	return CURLE_OK;
+}
+#endif
+
 #if defined(CONF_LOW_MEMORY)
 static std::string_view UrlServer(const char *pUrl)
 {
@@ -159,6 +184,13 @@ bool CHttpRequestCurl::ConfigureHandle(CURL *pHandle)
 
 #ifdef CONF_PLATFORM_ANDROID
 	curl_easy_setopt(pHandle, CURLOPT_CAPATH, "/system/etc/security/cacerts");
+#endif
+#if defined(CONF_PLATFORM_DOS)
+	curl_easy_setopt(pHandle, CURLOPT_SSL_CTX_FUNCTION, UseCaCertificates);
+	if(m_Timeout.m_ConnectTimeoutMs != 0)
+	{
+		curl_easy_setopt(pHandle, CURLOPT_CONNECTTIMEOUT_MS, std::max(m_Timeout.m_ConnectTimeoutMs, 15000L));
+	}
 #endif
 
 	switch(m_Type)
@@ -406,6 +438,9 @@ void CHttpCurl::RunLoop()
 
 	while(m_State == CHttpCurl::RUNNING)
 	{
+#if defined(CONF_PLATFORM_DOS)
+		m_NextTimeout = 10;
+#endif
 		int Events = 0;
 		const CURLMcode PollCode = curl_multi_poll(m_pMultiH, nullptr, 0, m_NextTimeout, &Events);
 

@@ -1,0 +1,12 @@
+find_library(WATT32_LIBRARY NAMES watt PATH_SUFFIXES watt32/lib)
+find_path(WATT32_INCLUDEDIR NAMES tcp.h PATH_SUFFIXES watt32/inc)
+
+include(FindPackageHandleStandardArgs)
+find_package_handle_standard_args(Watt32 DEFAULT_MSG WATT32_LIBRARY WATT32_INCLUDEDIR)
+
+mark_as_advanced(WATT32_LIBRARY WATT32_INCLUDEDIR)
+
+if(WATT32_FOUND)
+  set(WATT32_LIBRARIES ${WATT32_LIBRARY})
+  set(WATT32_INCLUDE_DIRS ${WATT32_INCLUDEDIR})
+endif()

@@ -1,0 +1,133 @@
+--- a/src/libc/ansi/time/ctime.c
++++ b/src/libc/ansi/time/ctime.c
+@@ -58,7 +58,6 @@
+ #include <libc/bss.h>
+ #include <libc/environ.h>
+ 
+-#include "posixrul.h"
+ 
+ #if ((__GNUC__ == 2) && (__GNUC_MINOR__ >= 96)) || (__GNUC__ >= 3)
+ # define ATTRIBUTE_CONST __attribute__ ((const))
+@@ -346,24 +345,7 @@
+   }
+ 
+   if ((fid = open(name, OPEN_MODE)) == -1)
+-  {
+-    const char *base = strrchr(name, '/');
+-    const char *bslash = strrchr(name, '\\');
+-    if (bslash && (!base || bslash > base))
+-      base = bslash;
+-    if (!base && name[1] == ':')
+-      base = name + 1;
+-    if (base)
+-      base++;
+-    else
+-      base = name;
+-    if (strcmp(base, "posixrules"))
+-      return -1;
+-
+-    /* We've got a built-in copy of posixrules just in case */
+-    memcpy(buf, _posixrules_data, sizeof(_posixrules_data));
+-    i = sizeof(_posixrules_data);
+-  }
++    return -1;
+   else
+   {
+     nread = read(fid, buf, sizeof buf);
+@@ -944,6 +926,7 @@
+     name += stdlen;
+     if (stdlen >= sizeof sp->chars)
+       stdlen = (sizeof sp->chars) - 1;
++    stdoffset = 0;
+   }
+   else
+   {
+--- a/src/libc/compat/ioctl/ioctl.c
++++ b/src/libc/compat/ioctl/ioctl.c
+@@ -336,8 +336,15 @@
+    ** see if this is a file system extension file
+    **
+    */
+-  if (func && __FSEXT_func_wrapper(func, __FSEXT_ioctl, &rv, fd))
+-    return rv;
++  if (func)
++  {
++    int arg;
++    va_start(args, cmd);
++    arg = va_arg(args, int);
++    va_end(args);
++    if (__FSEXT_func_wrapper(func, __FSEXT_ioctl, &rv, fd, cmd, arg))
++      return rv;
++  }
+ 
+   va_start(args, cmd);
+ 
+--- a/src/libc/go32/dpmiexcp.c
++++ b/src/libc/go32/dpmiexcp.c
+@@ -235,7 +235,7 @@
+   else
+     itox(__djgpp_exception_state->__eip, 8);
+ 
+-  if (signum == 0x79)
++  if (signum == 0x79 || signum == 0x1b)
+   {
+     err("\r\n");
+     exit(-1); /* note: `exit', not `_exit' as for the rest of signals! */
+--- a/src/libc/go32/exceptn.S
++++ b/src/libc/go32/exceptn.S
+@@ -273,6 +273,8 @@
+ 	/* src/debug/common/dbgcom.c knows that `ds_limit' is stored
+ 	   4 bytes before `forced' and relies on that.  Do NOT change that! */
+ ds_limit:			.long	0
++	.global	___dos_forced_exception
++___dos_forced_exception:
+ forced:				.long	0
+ 	.global	___djgpp_cbrk_count
+ ___djgpp_cbrk_count:		.long	0
+--- a/src/libc/posix/dirent/readdir.c
++++ b/src/libc/posix/dirent/readdir.c
+@@ -107,28 +107,6 @@
+ 	dir->de.d_type = DT_LABEL;
+       else if ((attrib & 0x40) == 0x40)
+ 	dir->de.d_type = DT_CHR;
+-      else if (dir->ff.ff_fsize == _SYMLINK_FILE_LEN)
+-      {
+-	int fhandle = -1;
+-	char fname[FILENAME_MAX];
+-
+-	dir->de.d_type = DT_REG;
+-	strcat(strcat(strcpy(fname, dir->name), "/"), dir->de.d_name);
+-	/* Opening a file is expensive, but hopefully there won't be
+-	   so many files whose length is 510 bytes.  */
+-	fhandle = _open(fname, O_RDONLY);
+-	if (fhandle < 0)
+-	  fhandle = _open(fname, O_RDONLY | SH_DENYNO);
+-	if (fhandle >= 0)
+-	{
+-	  char sbuf[_SYMLINK_FILE_LEN];
+-
+-	  if (__internal_readlink(NULL, fhandle, sbuf, _SYMLINK_FILE_LEN) > 0)
+-	    dir->de.d_type = DT_LNK;
+-	  _close(fhandle);
+-          errno = oerrno;
+-	}
+-      }
+       /* FIXME: anything else DOS can return? */
+       else
+ 	dir->de.d_type = DT_REG;
+--- a/src/libc/posix/fcntl/fcntl.c
++++ b/src/libc/posix/fcntl/fcntl.c
+@@ -276,8 +276,11 @@
+   func = __FSEXT_get_function(fd);
+   if (func)
+   {
+-    int rv;
+-    if (__FSEXT_func_wrapper(func, __FSEXT_fcntl, &rv, fd))
++    int rv, arg;
++    va_start(ap, cmd);
++    arg = va_arg(ap, int);
++    va_end(ap);
++    if (__FSEXT_func_wrapper(func, __FSEXT_fcntl, &rv, fd, cmd, arg))
+       return rv;
+   }
+ 

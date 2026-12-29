@@ -6,6 +6,8 @@
 
 #include <gtest/gtest.h>
 
+#include <string>
+
 TEST(Filesystem, Filename)
 {
 	EXPECT_STREQ(fs_filename(""), "");
@@ -99,7 +101,9 @@ TEST(Filesystem, StoragePath)
 	char aStoragePath[IO_MAX_PATH_LENGTH];
 	ASSERT_FALSE(fs_storage_path("TestAppName", aStoragePath, sizeof(aStoragePath)));
 	EXPECT_FALSE(fs_is_relative_path(aStoragePath));
+#if !defined(CONF_PLATFORM_DOS)
 	EXPECT_TRUE(str_endswith_nocase(aStoragePath, "/TestAppName"));
+#endif
 }
 
 TEST(Filesystem, ExecutablePath)
@@ -219,6 +223,60 @@ TEST(Filesystem, DeleteOpenFileMultipleHandles)
 	EXPECT_FALSE(io_close(FileRead1));
 	EXPECT_FALSE(io_close(FileWrite2));
 	EXPECT_FALSE(io_close(FileRead2));
+}
+
+TEST(Filesystem, WriteDeletedOpenFile)
+{
+	char aOtherFilename[IO_MAX_PATH_LENGTH];
+	CTestInfo Info;
+	Info.Filename(aOtherFilename, sizeof(aOtherFilename), ".other");
+	const std::string Data(100000, 'a');
+	const std::string OtherData(100000, 'b');
+
+	IOHANDLE File = io_open(Info.m_aFilename, IOFLAG_WRITE);
+	ASSERT_TRUE(File);
+	EXPECT_EQ(io_write(File, Data.data(), Data.size()), Data.size());
+	EXPECT_FALSE(fs_remove(Info.m_aFilename));
+
+	IOHANDLE OtherFile = io_open(aOtherFilename, IOFLAG_WRITE);
+	ASSERT_TRUE(OtherFile);
+	EXPECT_EQ(io_write(OtherFile, OtherData.data(), OtherData.size()), OtherData.size());
+	EXPECT_EQ(io_write(File, Data.data(), Data.size()), Data.size());
+	EXPECT_FALSE(io_close(OtherFile));
+	EXPECT_FALSE(io_close(File));
+
+	OtherFile = io_open(aOtherFilename, IOFLAG_READ);
+	ASSERT_TRUE(OtherFile);
+	char *pReadData = io_read_all_str(OtherFile);
+	EXPECT_TRUE(pReadData == OtherData);
+	free(pReadData);
+	EXPECT_FALSE(io_close(OtherFile));
+
+	EXPECT_FALSE(fs_remove(aOtherFilename));
+}
+
+TEST(Filesystem, WriteRenamedOpenFile)
+{
+	char aNewFilename[IO_MAX_PATH_LENGTH];
+	CTestInfo Info;
+	Info.Filename(aNewFilename, sizeof(aNewFilename), ".renamed");
+	const std::string Data(100000, 'a');
+
+	IOHANDLE File = io_open(Info.m_aFilename, IOFLAG_WRITE);
+	ASSERT_TRUE(File);
+	EXPECT_EQ(io_write(File, Data.data(), Data.size()), Data.size());
+	EXPECT_FALSE(fs_rename(Info.m_aFilename, aNewFilename));
+	EXPECT_EQ(io_write(File, Data.data(), Data.size()), Data.size());
+	EXPECT_FALSE(io_close(File));
+
+	File = io_open(aNewFilename, IOFLAG_READ);
+	ASSERT_TRUE(File);
+	char *pReadData = io_read_all_str(File);
+	EXPECT_TRUE(pReadData == Data + Data);
+	free(pReadData);
+	EXPECT_FALSE(io_close(File));
+
+	EXPECT_FALSE(fs_remove(aNewFilename));
 }
 
 TEST(Filesystem, RenameFile)

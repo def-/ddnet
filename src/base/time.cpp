@@ -181,7 +181,7 @@ bool timestamp_from_str(const char *string, const char *format, time_t *timestam
 		return false;
 
 	time_t result = mktime(&tm);
-	if(result < 0)
+	if(result == (time_t)-1 || std::difftime(result, 0) < 0)
 		return false;
 
 	*timestamp = result;

@@ -1,0 +1,243 @@
+diff -ru a/errno.h b/errno.h
+--- a/errno.h	2026-12-28 17:53:45
++++ b/errno.h	2026-12-28 17:53:45
+@@ -73,6 +73,65 @@
+ #define EOVERFLOW	40
+ /* EILSEQ		41 */
+ 
++/* Same as in Watt-32. */
++#define EWOULDBLOCK	42
++#define EINPROGRESS	43
++#define EALREADY	44
++#define ENOTSOCK	45
++#define EDESTADDRREQ	46
++#define EMSGSIZE	47
++#define EPROTOTYPE	48
++#define ENOPROTOOPT	49
++#define EPROTONOSUPPORT	50
++#define ESOCKTNOSUPPORT	51
++#define EOPNOTSUPP	52
++#define EPFNOSUPPORT	53
++#define EAFNOSUPPORT	54
++#define EADDRINUSE	55
++#define EADDRNOTAVAIL	56
++#define ENETDOWN	57
++#define ENETUNREACH	58
++#define ENETRESET	59
++#define ECONNABORTED	60
++#define ECONNRESET	61
++#define ENOBUFS		62
++#define EISCONN		63
++#define ENOTCONN	64
++#define ESHUTDOWN	65
++#define ETIMEDOUT	66
++#define ECONNREFUSED	67
++#define EHOSTDOWN	68
++#define EHOSTUNREACH	69
++#define ESTALE		70
++#define EREMOTE		71
++#define EBADRPC		72
++#define ERPCMISMATCH	73
++#define EPROGUNAVAIL	74
++#define EPROGMISMATCH	75
++#define EPROCUNAVAIL	76
++#define EINVFNC		77
++#define ENOPATH		78
++#define ECONTR		79
++#define EINVMEM		80
++#define EINVENV		81
++#define EINVFMT		82
++#define EINVACC		83
++#define EINVDAT		84
++#define EDEADLOCK	85
++#define ECURDIR		86
++#define ENOTSAM		87
++#define ETXTBSY		88
++#define ENOTBLK		89
++#define EUCLEAN		90
++#define ETOOMANYREFS	91
++#define EPROCLIM	92
++#define EUSERS		93
++#define EDQUOT		94
++#define EVDBAD		95
++#define ENORMTWD	96
++#define ECANCELED	97
++#define ENOTSUP		EOPNOTSUPP
++
+ extern char *		sys_errlist[];
+ extern int		sys_nerr;
+ extern const char *	__sys_errlist[];
+diff -ru a/math.h b/math.h
+--- a/math.h	2026-12-28 17:40:03
++++ b/math.h	2026-12-28 17:40:03
+@@ -19,7 +19,7 @@
+ 
+ extern double __dj_huge_val;
+ 
+-#define HUGE_VAL  __dj_huge_val
++#define HUGE_VAL  __builtin_huge_val()
+ 
+ double acos(double _x);
+ double asin(double _x);
+@@ -95,13 +95,13 @@
+ extern float       __dj_huge_valf;
+ extern long double __dj_huge_vall;
+ 
+-#define HUGE_VALF __dj_huge_valf
+-#define HUGE_VALL __dj_huge_vall
++#define HUGE_VALF __builtin_huge_valf()
++#define HUGE_VALL __builtin_huge_vall()
+ 
+-#define INFINITY  HUGE_VALF
++#define INFINITY  __builtin_inff()
+ 
+ extern float       __dj_nan;
+-#define NAN        __dj_nan
++#define NAN       __builtin_nanf("")
+ 
+ #define FP_INFINITE     0x00000001
+ #define FP_NAN          0x00000002
+@@ -228,6 +228,56 @@
+ extern float roundf(float);
+ extern long int lroundf(float);
+ extern long long int llroundf(float);
++
++/* Not in libc.a or libm.a of DJGPP, see scripts/dos/libc/math.c. */
++typedef long double float_t;
++typedef long double double_t;
++extern long double acoshl(long double);
++extern long double asinhl(long double);
++extern long double atanhl(long double);
++extern long double cbrtl(long double);
++extern long double erfl(long double);
++extern long double erfcl(long double);
++extern float exp2f(float);
++extern long double exp2l(long double);
++extern long double expm1l(long double);
++extern long double lgammal(long double);
++extern long double log1pl(long double);
++extern long double log2l(long double);
++extern long double logbl(long double);
++extern double nearbyint(double);
++extern float nearbyintf(float);
++extern long double nearbyintl(long double);
++extern double tgamma(double);
++extern float tgammaf(float);
++extern long double tgammal(long double);
++extern long double copysignl(long double, long double);
++extern double fdim(double, double);
++extern float fdimf(float, float);
++extern long double fdiml(long double, long double);
++extern double fmax(double, double);
++extern float fmaxf(float, float);
++extern long double fmaxl(long double, long double);
++extern double fmin(double, double);
++extern float fminf(float, float);
++extern long double fminl(long double, long double);
++extern long double hypotl(long double, long double);
++extern long double nextafterl(long double, long double);
++extern long double remainderl(long double, long double);
++extern double fma(double, double, double);
++extern float fmaf(float, float, float);
++extern long double fmal(long double, long double, long double);
++extern int ilogbl(long double);
++extern double nexttoward(double, long double);
++extern float nexttowardf(float, long double);
++extern long double nexttowardl(long double, long double);
++extern double remquo(double, double, int *);
++extern float remquof(float, float, int *);
++extern long double remquol(long double, long double, int *);
++extern double scalbln(double, long int);
++extern float scalblnf(float, long int);
++extern long double scalblnl(long double, long int);
++extern long double scalbnl(long double, int);
+ extern int isinfl(long double);
+ extern int isnanl(long double);
+ extern int finitel(long double);
+diff -ru a/time.h b/time.h
+--- a/time.h	2026-12-28 17:40:03
++++ b/time.h	2026-12-28 18:14:23
+@@ -101,6 +101,20 @@
+   int tz_dsttime;
+ };
+ 
++#define _STRUCT_TIMESPEC /* checked by Watt-32 */
++struct timespec {
++  time_t tv_sec;
++  long tv_nsec;
++};
++
++typedef int clockid_t;
++#define CLOCK_REALTIME 0
++#define CLOCK_MONOTONIC 1
++
++int		clock_getres(clockid_t _clock, struct timespec *_res);
++int		clock_gettime(clockid_t _clock, struct timespec *_tp);
++int		nanosleep(const struct timespec *_duration, struct timespec *_remaining);
++
+ #include <sys/types.h>
+ 
+ typedef long long uclock_t;
+diff -ru a/unistd.h b/unistd.h
+--- a/unistd.h	2026-12-28 17:40:03
++++ b/unistd.h	2026-12-28 18:13:48
+@@ -77,7 +77,12 @@
+ #define _POSIX_NO_TRUNC		0
+ #undef  _POSIX_SAVED_IDS
+ #define _POSIX_VDISABLE		-1
+-#define _POSIX_VERSION		199009L
++#define _POSIX_VERSION		199309L
++#define _POSIX_THREADS		200112L
++#define _POSIX_TIMEOUTS		200112L
++#define _POSIX_TIMERS		200112L
++#define _POSIX_MONOTONIC_CLOCK	200112L
++#define _POSIX_SEMAPHORES	200112L
+ #define _POSIX_V6_ILP32_OFF32	1
+ 
+ #define _SC_ARG_MAX		1
+diff -ru a/wchar.h b/wchar.h
+--- a/wchar.h	2026-12-28 17:40:03
++++ b/wchar.h	2026-12-28 18:49:10
+@@ -31,6 +31,42 @@
+   int shift_state;
+ } mbstate_t;
+ 
++/* Used by GoogleTest */
++static __inline__ size_t wcslen(const wchar_t *_s)
++{
++  size_t length = 0;
++  while (_s[length])
++    length++;
++  return length;
++}
++
++static __inline__ int wcscmp(const wchar_t *_s1, const wchar_t *_s2)
++{
++  while (*_s1 && *_s1 == *_s2)
++    _s1++, _s2++;
++  return *_s1 - *_s2;
++}
++
++static __inline__ wchar_t *wcsstr(const wchar_t *_s1, const wchar_t *_s2)
++{
++  size_t i = 0;
++  while (_s2[i])
++  {
++    if (_s1[i] == _s2[i])
++      i++;
++    else if (!*_s1++)
++      return 0;
++    else
++      i = 0;
++  }
++  return (wchar_t *)_s1;
++}
++
++static __inline__ wint_t towlower(wint_t _c)
++{
++  return _c >= L'A' && _c <= L'Z' ? _c - L'A' + L'a' : _c;
++}
++
+ #if (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 199901L) \
+   || !defined(__STRICT_ANSI__) || defined(__cplusplus)
+ 

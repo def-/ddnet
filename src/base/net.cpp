@@ -37,6 +37,13 @@
 #include <sys/filio.h> // FIONBIO
 #endif
 
+#if defined(CONF_PLATFORM_DOS)
+#include <tcp.h>
+
+#include <csignal>
+#define select select_s
+#endif
+
 #include <cerrno>
 #elif defined(CONF_FAMILY_WINDOWS)
 #include <windows.h>
@@ -739,6 +746,18 @@ void net_init()
 	WSADATA wsa_data;
 	dbg_assert(WSAStartup(MAKEWORD(1, 1), &wsa_data) == 0, "WSAStartup failure");
 #endif
+#if defined(CONF_PLATFORM_DOS)
+	_watt_do_exit = 0;
+	survive_eth = 1;
+	const auto sigint_handler = signal(SIGINT, SIG_DFL);
+	const int error = sock_init();
+	signal(SIGINT, sigint_handler);
+	_outch = nullptr;
+	if(error != 0)
+	{
+		log_warn("net", "Network is not available: %s", sock_init_err(error));
+	}
+#endif
 #if defined(CONF_WEBSOCKETS)
 	websocket_init();
 #endif
@@ -1015,6 +1034,9 @@ static int priv_net_create_socket(int domain, int type, const NETADDR *bindaddr,
 
 NETSOCKET net_udp_create(NETADDR bindaddr)
 {
+#if defined(CONF_PLATFORM_DOS)
+	bindaddr.type &= ~NETTYPE_IPV6;
+#endif
 	NETSOCKET sock = (NETSOCKET_INTERNAL *)malloc(sizeof(*sock));
 	*sock = invalid_socket;
 	bool address_in_use = false;
@@ -1084,7 +1106,7 @@ NETSOCKET net_udp_create(NETADDR bindaddr)
 
 			// Set DSCP/TOS
 			// TODO: setting IP_TOS on ipv6 with setsockopt is not supported on Windows, see https://github.com/ddnet/ddnet/issues/7605
-#if !defined(CONF_FAMILY_WINDOWS)
+#if !defined(CONF_FAMILY_WINDOWS) && defined(IPV6_TCLASS)
 			{
 				int tclass = 0xB8; // IPTOS_DSCP_EF, expedited forwarding
 				if(setsockopt(socket, IPPROTO_IPV6, IPV6_TCLASS, (const char *)&tclass, sizeof(tclass)) != 0)
@@ -1372,6 +1394,9 @@ void net_udp_close(NETSOCKET sock)
 
 NETSOCKET net_tcp_create(NETADDR bindaddr)
 {
+#if defined(CONF_PLATFORM_DOS)
+	bindaddr.type &= ~NETTYPE_IPV6;
+#endif
 	NETSOCKET sock = (NETSOCKET_INTERNAL *)malloc(sizeof(*sock));
 	*sock = invalid_socket;
 	bool address_in_use = false;

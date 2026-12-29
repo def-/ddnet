@@ -537,7 +537,7 @@ public:
 			pFilename = pFilename + str_length("mapres/../");
 		}
 		if(pFilename[0] == '/' || pFilename[0] == '\\' || str_find(pFilename, "../") != nullptr || str_find(pFilename, "..\\") != nullptr
-#ifdef CONF_FAMILY_WINDOWS
+#if defined(CONF_FAMILY_WINDOWS) || defined(CONF_PLATFORM_DOS)
 			|| (pFilename[0] && pFilename[1] == ':')
 #endif
 		)

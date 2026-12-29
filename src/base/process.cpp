@@ -33,7 +33,7 @@ int process_id()
 #endif
 }
 
-#if !defined(CONF_PLATFORM_ANDROID)
+#if !defined(CONF_PLATFORM_ANDROID) && !defined(CONF_PLATFORM_DOS)
 PROCESS process_execute(const char *file, EShellExecuteWindowState window_state, const char **arguments, const size_t num_arguments)
 {
 	dbg_assert((arguments == nullptr) == (num_arguments == 0), "Invalid number of arguments");
@@ -128,4 +128,4 @@ bool process_is_alive(PROCESS process)
 #endif
 }
 
-#endif // !defined(CONF_PLATFORM_ANDROID)
+#endif // !defined(CONF_PLATFORM_ANDROID) && !defined(CONF_PLATFORM_DOS)

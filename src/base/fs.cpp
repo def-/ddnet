@@ -33,6 +33,8 @@
 
 #if defined(CONF_PLATFORM_MACOS) || defined(CONF_PLATFORM_IOS)
 #include <mach-o/dyld.h> // _NSGetExecutablePath
+#elif defined(CONF_PLATFORM_DOS)
+#include <crt0.h>
 #endif
 
 int fs_makedir(const char *path)
@@ -172,7 +174,12 @@ void fs_listdir(const char *dir, FS_LISTDIR_CALLBACK cb, int type, void *user)
 			continue;
 		}
 		str_copy(buffer + length, entry->d_name, sizeof(buffer) - length);
-		if(cb(entry->d_name, fs_is_dir(buffer), type, user))
+#if defined(CONF_PLATFORM_DOS)
+		const bool is_dir = entry->d_type == DT_DIR;
+#else
+		const bool is_dir = fs_is_dir(buffer);
+#endif
+		if(cb(entry->d_name, is_dir, type, user))
 			break;
 	}
 
@@ -310,6 +317,14 @@ int fs_storage_path(const char *appname, char *path, int max)
 	str_append(path, "/", max);
 	str_append(path, appname, max);
 	return 0;
+#elif defined(CONF_PLATFORM_DOS)
+	if(fs_executable_path(path, max) != 0 || fs_parent_dir(path) != 0)
+	{
+		path[0] = '\0';
+		return -1;
+	}
+	str_append(path, "/user", max);
+	return 0;
 #else
 	char *home = getenv("HOME");
 	if(!home)
@@ -394,6 +409,9 @@ int fs_executable_path(char *buffer, int buffer_size)
 	str_copy(buffer, path, buffer_size);
 	free(path);
 	return 0;
+#elif defined(CONF_PLATFORM_DOS)
+	str_copy(buffer, __dos_argv0, buffer_size);
+	return 0;
 #else
 	char path[IO_MAX_PATH_LENGTH];
 	static const char *NAMES[] = {
@@ -453,6 +471,8 @@ int fs_is_relative_path(const char *path)
 #if defined(CONF_FAMILY_WINDOWS)
 	const std::wstring wide_path = windows_utf8_to_wide(path);
 	return PathIsRelativeW(wide_path.c_str()) ? 1 : 0;
+#elif defined(CONF_PLATFORM_DOS)
+	return path[0] == '/' || path[0] == '\\' || (path[0] != '\0' && path[1] == ':') ? 0 : 1;
 #else
 	return path[0] == '/' ? 0 : 1; // yes, it's that simple
 #endif

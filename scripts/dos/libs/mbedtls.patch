@@ -1,0 +1,146 @@
+--- a/library/bignum_core.c
++++ b/library/bignum_core.c
+@@ -9,6 +9,7 @@
+ 
+ #if defined(MBEDTLS_BIGNUM_C)
+ 
++#include <pthread.h>
+ #include <string.h>
+ 
+ #include "mbedtls/error.h"
+@@ -501,6 +502,7 @@
+                           const mbedtls_mpi_uint *A, size_t A_limbs,
+                           const mbedtls_mpi_uint *B, size_t B_limbs)
+ {
++    pthread_checkpoint_np();
+     memset(X, 0, (A_limbs + B_limbs) * ciL);
+ 
+     for (size_t i = 0; i < B_limbs; i++) {
+@@ -533,6 +535,7 @@
+                               mbedtls_mpi_uint mm,
+                               mbedtls_mpi_uint *T)
+ {
++    pthread_checkpoint_np();
+     memset(T, 0, (2 * AN_limbs + 1) * ciL);
+ 
+     for (size_t i = 0; i < AN_limbs; i++) {
+@@ -1163,6 +1166,7 @@
+      * paper) says bitlen(A) + bitlen(N) is actually enough.
+      */
+     for (size_t i = 0; i < (A_limbs + N_limbs) * biL; i++) {
++        pthread_checkpoint_np();
+         /* s, z in Alg 8 - use meaningful names instead */
+         mbedtls_ct_condition_t u_odd = mbedtls_ct_bool(u[0] & 1);
+         mbedtls_ct_condition_t v_odd = mbedtls_ct_bool(v[0] & 1);
+--- a/library/chacha20.c
++++ b/library/chacha20.c
+@@ -18,6 +18,7 @@
+ #include "mbedtls/error.h"
+ 
+ #include <stddef.h>
++#include <pthread.h>
+ #include <string.h>
+ 
+ #include "chacha20_internal.h"
+@@ -279,6 +280,9 @@
+ 
+     /* Process full blocks */
+     while (size >= CHACHA20_BLOCK_SIZE_BYTES) {
++        if (size % 512 < CHACHA20_BLOCK_SIZE_BYTES) {
++            pthread_checkpoint_np();
++        }
+         /* Generate new keystream block and increment counter */
+         chacha20_block(ctx->state, ctx->keystream8);
+         ctx->state[CHACHA20_CTR_INDEX]++;
+--- a/library/gcm.c
++++ b/library/gcm.c
+@@ -29,6 +29,7 @@
+ #include "block_cipher_internal.h"
+ #endif
+ 
++#include <pthread.h>
+ #include <string.h>
+ 
+ #if defined(MBEDTLS_AESNI_C)
+@@ -656,6 +657,9 @@
+     ctx->len += input_length;
+ 
+     while (input_length >= 16) {
++        if (input_length % 256 < 16) {
++            pthread_checkpoint_np();
++        }
+         gcm_incr(ctx->y);
+         if ((ret = gcm_mask(ctx, ectr, 0, 16, p, out_p)) != 0) {
+             return ret;
+--- a/library/sha256.c
++++ b/library/sha256.c
+@@ -59,6 +59,7 @@
+ #include "mbedtls/platform_util.h"
+ #include "mbedtls/error.h"
+ 
++#include <pthread.h>
+ #include <string.h>
+ 
+ #include "mbedtls/platform.h"
+@@ -588,6 +589,9 @@
+     size_t processed = 0;
+ 
+     while (len >= SHA256_BLOCK_SIZE) {
++        if (len % 512 < SHA256_BLOCK_SIZE) {
++            pthread_checkpoint_np();
++        }
+         if (mbedtls_internal_sha256_process_c(ctx, data) != 0) {
+             return 0;
+         }
+--- a/library/x509_crt.c
++++ b/library/x509_crt.c
+@@ -26,6 +26,7 @@
+ #include "mbedtls/error.h"
+ #include "mbedtls/oid.h"
+ #include "mbedtls/platform_util.h"
++#include "mbedtls/sha256.h"
+ 
+ #include <string.h>
+ 
+@@ -2183,9 +2184,38 @@
+     (void) rs_ctx;
+ #endif
+ 
+-    return mbedtls_pk_verify_ext(child->sig_pk, child->sig_opts, &parent->pk,
+-                                 child->sig_md, hash, hash_len,
+-                                 child->sig.p, child->sig.len);
++    /* Remember valid signatures, because checking them takes long and many
++     * servers use the same certificates. */
++    static unsigned char valid[8][32];
++    static unsigned num_valid;
++    unsigned char data[512], id[32];
++    const size_t data_len = parent->pk_raw.len + 1 + hash_len + child->sig.len;
++    const int use_cache = child->sig_pk == MBEDTLS_PK_ECDSA && data_len <= sizeof(data);
++    if (use_cache) {
++        unsigned char *p = data;
++        memcpy(p, parent->pk_raw.p, parent->pk_raw.len);
++        p += parent->pk_raw.len;
++        *p++ = (unsigned char) child->sig_md;
++        memcpy(p, hash, hash_len);
++        p += hash_len;
++        memcpy(p, child->sig.p, child->sig.len);
++        if (mbedtls_sha256(data, data_len, id, 0) != 0) {
++            return -1;
++        }
++        for (unsigned i = 0; i < 8 && i < num_valid; i++) {
++            if (memcmp(valid[i], id, sizeof(id)) == 0) {
++                return 0;
++            }
++        }
++    }
++
++    const int ret = mbedtls_pk_verify_ext(child->sig_pk, child->sig_opts, &parent->pk,
++                                          child->sig_md, hash, hash_len,
++                                          child->sig.p, child->sig.len);
++    if (ret == 0 && use_cache) {
++        memcpy(valid[num_valid++ % 8], id, sizeof(id));
++    }
++    return ret;
+ }
+ 
+ /*

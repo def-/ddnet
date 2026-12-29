@@ -4,7 +4,7 @@
 
 #include <cstddef>
 
-static int str_utf8_skeleton(int ch, const int **skeleton, int *skeleton_len)
+static int str_utf8_skeleton(int ch, const int32_t **skeleton, int *skeleton_len)
 {
 	for(size_t i = 0; i < NUM_DECOMPS; i++)
 	{
@@ -29,7 +29,7 @@ static int str_utf8_skeleton(int ch, const int **skeleton, int *skeleton_len)
 
 struct SKELETON
 {
-	const int *skeleton;
+	const int32_t *skeleton;
 	int skeleton_len;
 	const char *str;
 };

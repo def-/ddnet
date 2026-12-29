@@ -8,6 +8,7 @@
 
 using namespace std::chrono_literals;
 
+#if !defined(CONF_PLATFORM_DOS)
 TEST(Net, Ipv4AndIpv6Work)
 {
 	NETADDR Bindaddr = {};
@@ -54,3 +55,4 @@ TEST(Net, Ipv4AndIpv6Work)
 	net_udp_close(Socket1);
 	net_udp_close(Socket2);
 }
+#endif

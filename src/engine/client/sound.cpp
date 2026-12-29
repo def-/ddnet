@@ -57,7 +57,7 @@ unsigned CSound::AdvanceVoice(CVoice &Voice, unsigned Frames)
 
 void CSound::Mix(short *pFinalOut, unsigned Frames)
 {
-	Frames = std::min(Frames, m_MaxFrames);
+	Frames = std::min<unsigned>(Frames, m_MaxFrames);
 	mem_zero(m_pMixBuffer, Frames * 2 * sizeof(int));
 
 	// acquire lock while we are mixing
@@ -570,10 +570,10 @@ public:
 	{
 	}
 
-	static int ReadData(void *pId, void *pBuffer, int Size)
+	static int32_t ReadData(void *pId, void *pBuffer, int32_t Size)
 	{
 		CWavpackReader *pReader = static_cast<CWavpackReader *>(pId);
-		int ChunkSize = std::min(Size, pReader->m_Size - pReader->m_Position);
+		int ChunkSize = std::min<int>(Size, pReader->m_Size - pReader->m_Position);
 		mem_copy(pBuffer, pReader->m_pBuffer + pReader->m_Position, ChunkSize);
 		pReader->m_Position += ChunkSize;
 		return ChunkSize;
@@ -604,12 +604,12 @@ public:
 		return 0;
 	}
 
-	static unsigned int GetPos(void *pId)
+	static uint32_t GetPos(void *pId)
 	{
 		return static_cast<CWavpackReader *>(pId)->m_Position;
 	}
 
-	static unsigned int GetLength(void *pId)
+	static uint32_t GetLength(void *pId)
 	{
 		return static_cast<CWavpackReader *>(pId)->m_Size;
 	}
@@ -668,7 +668,7 @@ bool CSound::DecodeWV(CSample &Sample, const void *pData, unsigned DataSize, con
 			return false;
 		}
 
-		int *pBuffer = (int *)calloc((size_t)NumSamples * NumChannels, sizeof(int));
+		int32_t *pBuffer = (int32_t *)calloc((size_t)NumSamples * NumChannels, sizeof(int32_t));
 		if(!WavpackUnpackSamples(pContext, pBuffer, NumSamples))
 		{
 			free(pBuffer);
@@ -679,7 +679,7 @@ bool CSound::DecodeWV(CSample &Sample, const void *pData, unsigned DataSize, con
 
 		Sample.m_pData = (short *)calloc((size_t)NumSamples * NumChannels, sizeof(short));
 
-		int *pSrc = pBuffer;
+		int32_t *pSrc = pBuffer;
 		short *pDst = Sample.m_pData;
 		for(int64_t i = 0; i < NumSamples * NumChannels; i++)
 			*pDst++ = (short)*pSrc++;

@@ -4898,7 +4898,7 @@ void EmscriptenCallbackQuitForce()
 		Upstream latency
 */
 
-#if defined(CONF_PLATFORM_MACOS)
+#if defined(CONF_PLATFORM_MACOS) || defined(CONF_PLATFORM_DOS)
 extern "C" int TWMain(int argc, const char **argv)
 #elif defined(CONF_PLATFORM_ANDROID)
 static int gs_AndroidStarted = false;

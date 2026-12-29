@@ -228,6 +228,7 @@ TEST(NetAddr, FromStrInvalid)
 	EXPECT_TRUE(net_addr_from_str(&Addr, "127.0.0.1:0080"));
 }
 
+#if GTEST_HAS_DEATH_TEST
 TEST(NetAddrDeathTest, StrInvalid1)
 {
 	ASSERT_DEATH({
@@ -243,6 +244,7 @@ TEST(NetAddrDeathTest, StrInvalid2)
 		char aBuf[NETADDR_MAXSTRSIZE];
 		net_addr_str(&Addr, aBuf, sizeof(aBuf), false); }, "");
 }
+#endif
 
 TEST(NetAddr, IsLocal)
 {

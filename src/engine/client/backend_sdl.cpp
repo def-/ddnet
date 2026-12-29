@@ -55,6 +55,12 @@
 #include <cmath>
 #include <vector>
 
+#if defined(CONF_PLATFORM_DOS)
+#include <pc.h>
+
+#include <cstdio>
+#endif
+
 class IStorage;
 
 // ------------ CCommandProcessorFragment_SDL
@@ -674,6 +680,17 @@ void CGraphicsBackend_SDL_GL::ClampDriverVersion(EBackendType BackendType)
 	}
 }
 
+#if defined(CONF_PLATFORM_DOS)
+static std::optional<int> ShowMessageBoxImpl(const IGraphics::CMessageBox &MessageBox, SDL_Window *pWindow)
+{
+	SDL_Quit();
+	std::fprintf(stderr, "%s\n\n%s\nPress any key to continue.\n", MessageBox.m_pTitle, MessageBox.m_pMessage);
+	while(kbhit())
+		getkey();
+	getkey();
+	return MessageBox.m_vButtons.size() - 1;
+}
+#else
 static Uint32 MessageBoxTypeToSdlFlags(IGraphics::EMessageBoxType Type)
 {
 	switch(Type)
@@ -723,6 +740,7 @@ static std::optional<int> ShowMessageBoxImpl(const IGraphics::CMessageBox &Messa
 	}
 	return ButtonId;
 }
+#endif
 
 std::optional<int> ShowMessageBoxWithoutGraphics(const IGraphics::CMessageBox &MessageBox)
 {
@@ -943,8 +961,10 @@ void CGraphicsBackend_SDL_GL::GetVideoModes(CVideoMode *pModes, int MaxModes, in
 	{
 		SDL_DisplayMode &Mode = **ppMode;
 
+#if !defined(CONF_PLATFORM_DOS)
 		if(Mode.w > MaxWindowWidth || Mode.h > MaxWindowHeight)
 			continue;
+#endif
 
 		ModeInsert(Mode);
 

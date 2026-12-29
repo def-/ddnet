@@ -1,0 +1,1176 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -3625,7 +3625,12 @@
+ 
+ elseif(DOS)
+   sdl_glob_sources("${SDL3_SOURCE_DIR}/src/main/dos/*.c")
+-  sdl_glob_sources("${SDL3_SOURCE_DIR}/src/core/dos/*.c")
++  sdl_sources("${SDL3_SOURCE_DIR}/src/core/dos/SDL_dos.c")
++  set_source_files_properties(
++    "${SDL3_SOURCE_DIR}/src/audio/dos/SDL_dosaudio_sb.c"
++    "${SDL3_SOURCE_DIR}/src/video/dos/SDL_dosevents.c"
++    PROPERTIES COMPILE_OPTIONS "-fno-toplevel-reorder"
++  )
+ 
+   set(SDL_AUDIO_DRIVER_DOS_SOUNDBLASTER 1)
+   sdl_glob_sources("${SDL3_SOURCE_DIR}/src/audio/dos/*.c")
+@@ -3649,22 +3654,25 @@
+   sdl_glob_sources("${SDL3_SOURCE_DIR}/src/time/unix/*.c")
+   set(HAVE_SDL_TIME TRUE)
+ 
+-  set(SDL_TIMER_DOS 1)
+-  sdl_glob_sources("${SDL3_SOURCE_DIR}/src/timer/dos/*.c")
++  set(SDL_TIMER_UNIX 1)
++  set(HAVE_CLOCK_GETTIME 1)
++  sdl_glob_sources("${SDL3_SOURCE_DIR}/src/timer/unix/*.c")
+   set(HAVE_SDL_TIMERS TRUE)
+ 
+   set(SDL_JOYSTICK_DOS 1)
+   sdl_glob_sources("${SDL3_SOURCE_DIR}/src/joystick/dos/*.c")
+   set(HAVE_SDL_JOYSTICK TRUE)
+ 
+-  set(SDL_THREAD_DOS 1)
++  set(SDL_THREAD_PTHREAD 1)
++  set(SDL_THREAD_PTHREAD_RECURSIVE_MUTEX 1)
++  set(HAVE_SEM_TIMEDWAIT 1)
+   sdl_glob_sources(
+-    "${SDL3_SOURCE_DIR}/src/thread/generic/SDL_syscond.c"
+-    "${SDL3_SOURCE_DIR}/src/thread/generic/SDL_syscond_c.h"
+-    "${SDL3_SOURCE_DIR}/src/thread/generic/SDL_sysrwlock.c"
+-    "${SDL3_SOURCE_DIR}/src/thread/generic/SDL_sysrwlock_c.h"
+-    "${SDL3_SOURCE_DIR}/src/thread/dos/*.c"
+-    "${SDL3_SOURCE_DIR}/src/thread/dos/*.h"
++    "${SDL3_SOURCE_DIR}/src/thread/pthread/SDL_syscond.c"
++    "${SDL3_SOURCE_DIR}/src/thread/pthread/SDL_sysmutex.c"
++    "${SDL3_SOURCE_DIR}/src/thread/pthread/SDL_sysrwlock.c"
++    "${SDL3_SOURCE_DIR}/src/thread/pthread/SDL_syssem.c"
++    "${SDL3_SOURCE_DIR}/src/thread/pthread/SDL_systls.c"
++    "${SDL3_SOURCE_DIR}/src/thread/dos/SDL_systhread.c"
+   )
+   set(HAVE_SDL_THREADS TRUE)
+ 
+--- a/cmake/PreseedDOSCache.cmake
++++ b/cmake/PreseedDOSCache.cmake
+@@ -183,7 +183,7 @@
+       set(HAVE_SIGACTION                                 "1"   CACHE INTERNAL "Have symbol sigaction")
+       set(HAVE_SA_SIGACTION                              ""    CACHE INTERNAL "Have symbol sa_sigaction")
+       set(HAVE_SETJMP                                    "1"   CACHE INTERNAL "Have symbol setjmp")
+-      set(HAVE_NANOSLEEP                                 ""    CACHE INTERNAL "Have symbol nanosleep")
++      set(HAVE_NANOSLEEP                                 "1"   CACHE INTERNAL "Have symbol nanosleep")
+       set(HAVE_GMTIME_R                                  "1"   CACHE INTERNAL "Have symbol gmtime_r")
+       set(HAVE_LOCALTIME_R                               "1"   CACHE INTERNAL "Have symbol localtime_r")
+       set(HAVE_NL_LANGINFO                               ""    CACHE INTERNAL "Have symbol nl_langinfo")
+--- a/src/audio/dos/SDL_dosaudio_sb.c
++++ b/src/audio/dos/SDL_dosaudio_sb.c
+@@ -62,7 +62,17 @@
+     }
+     outportb(port, val);
+ }
++static void WriteSoundBlasterDSP_End(void) {}
+ 
++// Play a single block of 8-bit samples.
++static void StartSingleCycleDMA(int size)
++{
++    WriteSoundBlasterDSP(0x14);
++    WriteSoundBlasterDSP((Uint8)((size - 1) & 0xFF));
++    WriteSoundBlasterDSP((Uint8)((size - 1) >> 8));
++}
++static void StartSingleCycleDMA_End(void) {}
++
+ static Uint8 ReadSoundBlasterDSP(void)
+ {
+     const int query_port = soundblaster_base_port + 0xA;
+@@ -77,10 +87,13 @@
+ // (using the full SDL pipeline with all its allocations and mutexes), and
+ // the ISR just does a memcpy (no SDL calls, no DPMI, no allocator).
+ 
+-// Number of DMA half-buffers that fit in the ring. Must be a power of two.
+-// 4 chunks is ~45 ms at 44100 Hz, enough headroom for 22 fps frame times.
++// Minimum size of the ring in DMA half-buffers and in sample frames. The latter is about 370 ms at 44100 Hz.
+ #define RING_BUFFER_CHUNKS 4
++#define RING_BUFFER_FRAMES 16384
+ 
++// Buffer another chunk after each underrun, and one less after this time without one.
++#define RING_BUFFER_DECAY_NS SDL_SECONDS_TO_NS(10)
++
+ // All of the following statics are memory-locked, making them safe to access
+ // from the ISR without risking a page fault or DPMI re-entrance.
+ 
+@@ -90,6 +103,7 @@
+ // ISR-visible ring buffer state (all memory-locked).
+ static volatile int isr_ring_read = 0;
+ static volatile int isr_ring_write = 0;
++static volatile int isr_underruns = 0;
+ static int isr_ring_size = 0;         // ring_size (power-of-2 bytes)
+ static int isr_ring_mask = 0;         // ring_size - 1
+ static int isr_chunk_size = 0;        // one DMA half-buffer, in bytes
+@@ -100,6 +114,17 @@
+ static bool isr_is_16bit = false;
+ static Uint8 isr_silence_value = 0;
+ 
++// Only locked memory may be used in the ISR, so memcpy and memset can't be called.
++SDL_FORCE_INLINE void ISR_Copy(Uint8 *dst, const Uint8 *src, int len)
++{
++    __asm__ __volatile__("rep movsb" : "+D"(dst), "+S"(src), "+c"(len) : : "memory");
++}
++
++SDL_FORCE_INLINE void ISR_Fill(Uint8 *dst, Uint8 value, int len)
++{
++    __asm__ __volatile__("rep stosb" : "+D"(dst), "+c"(len) : "a"(value) : "memory");
++}
++
+ // Copy `len` bytes from the ring buffer at position `pos` into `dst`,
+ // handling the power-of-2 wrap. All pointers are memory-locked.
+ static void RingCopyOut(Uint8 *dst, int pos, int len)
+@@ -107,9 +132,9 @@
+     const int mask = isr_ring_mask;
+     const int start = pos & mask;
+     const int first = (start + len <= isr_ring_size) ? len : (isr_ring_size - start);
+-    SDL_memcpy(dst, isr_ring_buffer + start, first);
++    ISR_Copy(dst, isr_ring_buffer + start, first);
+     if (first < len) {
+-        SDL_memcpy(dst + first, isr_ring_buffer, len - first);
++        ISR_Copy(dst + first, isr_ring_buffer, len - first);
+     }
+ }
+ static void RingCopyOut_End(void) {}
+@@ -120,7 +145,7 @@
+ static Uint8 *ISR_GetDMAHalf(void)
+ {
+     int count;
+-    if (isr_is_16bit) {
++    if (isr_dma_channel >= 4) {
+         outportb(0xD8, 0x00);
+         count = (int)inportb(0xC0 + (isr_dma_channel - 4) * 4 + 2);
+         count += (int)inportb(0xC0 + (isr_dma_channel - 4) * 4 + 2) << 8;
+@@ -146,6 +171,11 @@
+     inportb(isr_irq_ack_port);
+     DOS_EndOfInterrupt(soundblaster_irq);
+ 
++    // DSP 1.x does not support auto-initialize DMA.
++    if (soundblaster_version < 2) {
++        StartSingleCycleDMA(isr_chunk_size);
++    }
++
+     Uint8 *dma_dst = ISR_GetDMAHalf();
+ 
+     // How many bytes are available in the ring?
+@@ -156,11 +186,29 @@
+         isr_ring_read += isr_chunk_size;
+     } else {
+         // Ring underrun: fill with silence so we don't replay stale audio.
+-        SDL_memset(dma_dst, isr_silence_value, isr_chunk_size);
++        ISR_Fill(dma_dst, isr_silence_value, isr_chunk_size);
++        isr_underruns++;
+     }
+ }
+ static void SoundBlasterIRQHandler_End(void) {}
+ 
++static void ProgramLowDMA(int channel, Uint32 physical, int size, bool auto_init)
++{
++    // Low DMA (8-bit, channels 0-3): ports in 0x00-0x0F range, counts in bytes.
++    static const int page_ports[] = { 0x87, 0x83, 0x81, 0x82 }; // DMA page register ports for channels 0-3 (yes, they're out of order — that's how the IBM PC DMA controller works)
++    const int dma_bytes = size - 1;
++    outportb(0x0A, 0x04 | channel);                              // mask the DMA channel
++    outportb(0x0B, (auto_init ? 0x58 : 0x48) | channel);         // mode: single, read
++    outportb(page_ports[channel], (Uint8)(physical >> 16));      // page to transfer
++    outportb(0x0C, 0x00);                                        // clear the flip-flop
++    outportb(channel * 2, (Uint8)(physical & 0xFF));             // offset low (byte address)
++    outportb(channel * 2, (Uint8)((physical >> 8) & 0xFF));      // offset high
++    outportb(0x0C, 0x00);                                        // clear the flip-flop
++    outportb(channel * 2 + 1, (Uint8)(dma_bytes & 0xFF));        // count low
++    outportb(channel * 2 + 1, (Uint8)((dma_bytes >> 8) & 0xFF)); // count high
++    outportb(0x0A, channel);                                     // unmask the DMA channel (just the channel number, no bit 2)
++}
++
+ // Wait until the ring buffer has room for one more chunk.
+ // The audio thread keeps yielding so the game's main thread can run while
+ // we wait. Because the ISR is steadily draining the ring, this only blocks
+@@ -168,22 +216,28 @@
+ static bool DOSSOUNDBLASTER_WaitDevice(SDL_AudioDevice *device)
+ {
+     struct SDL_PrivateAudioData *hidden = device->hidden;
+-    const int size = hidden->ring_size;
++    const Uint64 now = SDL_GetTicksNS();
+ 
++    // Threads are cooperative, so the other ones determine how much has to be buffered.
++    if (hidden->underruns != isr_underruns) {
++        hidden->underruns = isr_underruns;
++        hidden->target_size = SDL_min(hidden->target_size + hidden->chunk_size, hidden->ring_size);
++        hidden->last_change = now;
++    } else if (hidden->target_size > hidden->chunk_size * 2 && now - hidden->last_change > RING_BUFFER_DECAY_NS) {
++        hidden->target_size -= hidden->chunk_size;
++        hidden->last_change = now;
++    }
++
+     // Slow mixing can keep the ring below capacity indefinitely. Yield even
+     // when there is room so the cooperative main thread can process events.
+     DOS_Yield();
+ 
+-    for (;;) {
+-        // Available space = ring_size - (write - read).
+-        // ring_write is ours (audio thread only), ring_read is advanced by
+-        // the ISR. Read the ISR's copy so we see the latest drain position.
+-        const int used = hidden->ring_write - isr_ring_read;
+-        if ((size - used) >= hidden->chunk_size) {
+-            return true; // room for at least one chunk
+-        }
+-        DOS_Yield();
++    // ring_write is ours (audio thread only), ring_read is advanced by
++    // the ISR. Read the ISR's copy so we see the latest drain position.
++    while (!SDL_GetAtomicInt(&device->shutdown) && hidden->ring_write - isr_ring_read > hidden->target_size - hidden->chunk_size) {
++        SDL_Delay(1);
+     }
++    return true; // room for at least one chunk
+ }
+ 
+ static bool DOSSOUNDBLASTER_OpenDevice(SDL_AudioDevice *device)
+@@ -213,6 +267,8 @@
+     //   SB Pro (DSP 3.x): max 22050 Hz stereo, max 44100 Hz mono
+     if (!is_sb16 && device->spec.freq > 22050) {
+         device->spec.freq = 22050; // clamp to safe max for pre-SB16
++    } else if (device->spec.freq > 44100) {
++        device->spec.freq = 44100;
+     }
+     device->sample_frames = SDL_GetDefaultSampleFramesFromFreq(device->spec.freq);
+ 
+@@ -239,11 +295,10 @@
+     ResetSoundBlasterDSP();
+ 
+     // allocate conventional memory for the DMA buffer.
+-    hidden->dma_channel = is_sb16 ? soundblaster_highdma_channel : soundblaster_dma_channel;
+-    if (hidden->dma_channel < 0) {
+-        SDL_free(hidden);
+-        return SDL_SetError("No %s DMA channel configured in BLASTER environment variable",
+-                            is_sb16 ? "high (16-bit)" : "low (8-bit)");
++    // Without a 16-bit DMA channel 16-bit samples are transferred with the 8-bit DMA channel.
++    hidden->dma_channel = is_sb16 && soundblaster_highdma_channel >= 0 ? soundblaster_highdma_channel : soundblaster_dma_channel;
++    if (hidden->dma_channel < 0 || hidden->dma_channel == 4 || hidden->dma_channel > (is_sb16 ? 7 : 3)) {
++        return SDL_SetError("Invalid DMA channel in BLASTER environment variable");
+     }
+     hidden->dma_buflen = device->buffer_size * 2;
+     hidden->dma_buffer = (Uint8 *)DOS_AllocateDMAMemory(hidden->dma_buflen, &hidden->dma_seginfo);
+@@ -260,7 +315,7 @@
+     const Uint32 physical = DOS_LinearToPhysical(hidden->dma_buffer);
+     const Uint8 physical_page = (physical >> 16) & 0xFF;
+ 
+-    if (is_sb16) {
++    if (hidden->dma_channel >= 4) {
+         // High DMA (16-bit, channels 5-7): ports in 0xC0-0xDF range, counts in words.
+         const int dma_words = (hidden->dma_buflen / 2) - 1;
+         outportb(0xD4, 0x04 | hidden->dma_channel);                                           // mask the DMA channel
+@@ -275,19 +330,7 @@
+         outportb(0xC0 + (hidden->dma_channel - 4) * 4 + 2, (Uint8)((dma_words >> 8) & 0xFF)); // count high
+         outportb(0xD4, hidden->dma_channel & ~4);                                             // unmask the DMA channel
+     } else {
+-        // Low DMA (8-bit, channels 0-3): ports in 0x00-0x0F range, counts in bytes.
+-        static const int page_ports[] = { 0x87, 0x83, 0x81, 0x82 }; // DMA page register ports for channels 0-3 (yes, they're out of order — that's how the IBM PC DMA controller works)
+-        const int dma_bytes = hidden->dma_buflen - 1;
+-        outportb(0x0A, 0x04 | hidden->dma_channel);                              // mask the DMA channel
+-        outportb(0x0B, 0x58 | hidden->dma_channel);                              // mode: single, read, auto-init
+-        outportb(page_ports[hidden->dma_channel], physical_page);                // page to transfer
+-        outportb(0x0C, 0x00);                                                    // clear the flip-flop
+-        outportb(hidden->dma_channel * 2, (Uint8)(physical & 0xFF));             // offset low (byte address)
+-        outportb(hidden->dma_channel * 2, (Uint8)((physical >> 8) & 0xFF));      // offset high
+-        outportb(0x0C, 0x00);                                                    // clear the flip-flop
+-        outportb(hidden->dma_channel * 2 + 1, (Uint8)(dma_bytes & 0xFF));        // count low
+-        outportb(hidden->dma_channel * 2 + 1, (Uint8)((dma_bytes >> 8) & 0xFF)); // count high
+-        outportb(0x0A, hidden->dma_channel);                                     // unmask the DMA channel (just the channel number, no bit 2)
++        ProgramLowDMA(hidden->dma_channel, physical, hidden->dma_buflen, true);
+     }
+ 
+     // Cache the IRQ ack port so the ISR doesn't chase pointers.
+@@ -297,7 +340,8 @@
+     hidden->chunk_size = device->buffer_size; // one DMA half-buffer
+ 
+     // Ring size must be a power of two and hold RING_BUFFER_CHUNKS chunks.
+-    hidden->ring_size = hidden->chunk_size * RING_BUFFER_CHUNKS;
++    hidden->ring_size = SDL_max(hidden->chunk_size * RING_BUFFER_CHUNKS, RING_BUFFER_FRAMES * SDL_AUDIO_FRAMESIZE(device->spec));
++    hidden->target_size = hidden->chunk_size * RING_BUFFER_CHUNKS;
+     // Ensure power-of-two (chunk_size itself comes from SDL and may not be).
+     {
+         int rs = hidden->ring_size;
+@@ -327,6 +371,7 @@
+     isr_ring_buffer = hidden->ring_buffer;
+     isr_ring_read = 0;
+     isr_ring_write = 0;
++    isr_underruns = 0;
+     isr_ring_size = hidden->ring_size;
+     isr_ring_mask = hidden->ring_size - 1;
+     isr_chunk_size = hidden->chunk_size;
+@@ -337,12 +382,15 @@
+     isr_silence_value = soundblaster_silence_value;
+ 
+     // Lock all ISR code and data to prevent page faults during interrupts.
++    DOS_LockCode(WriteSoundBlasterDSP, WriteSoundBlasterDSP_End);
++    DOS_LockCode(StartSingleCycleDMA, StartSingleCycleDMA_End);
+     DOS_LockCode(SoundBlasterIRQHandler, SoundBlasterIRQHandler_End);
+     DOS_LockCode(RingCopyOut, RingCopyOut_End);
+     DOS_LockCode(ISR_GetDMAHalf, ISR_GetDMAHalf_End);
+     DOS_LockData(*hidden->ring_buffer, hidden->ring_size);
+     DOS_LockVariable(isr_ring_read);
+     DOS_LockVariable(isr_ring_write);
++    DOS_LockVariable(isr_underruns);
+     DOS_LockVariable(isr_ring_size);
+     DOS_LockVariable(isr_ring_mask);
+     DOS_LockVariable(isr_chunk_size);
+@@ -353,7 +401,9 @@
+     DOS_LockVariable(isr_is_16bit);
+     DOS_LockVariable(isr_silence_value);
+     DOS_LockVariable(isr_irq_ack_port);
++    DOS_LockVariable(soundblaster_base_port);
+     DOS_LockVariable(soundblaster_irq);
++    DOS_LockVariable(soundblaster_version);
+ 
+     DOS_HookInterrupt(soundblaster_irq, SoundBlasterIRQHandler, &hidden->interrupt_hook);
+ 
+@@ -383,37 +433,46 @@
+         WriteSoundBlasterDSP((Uint8)(block_size & 0xFF));
+         WriteSoundBlasterDSP((Uint8)(block_size >> 8));
+     } else {
++        // SB Pro (DSP 3.x): enable stereo and turn off the output filter via mixer register 0x0E
++        if (device->spec.channels == 2) {
++            const int mixer_addr = soundblaster_base_port + 0x04;
++            const int mixer_data = soundblaster_base_port + 0x05;
++            outportb(mixer_addr, 0x0E); // select output/stereo register
++            hidden->mixer_output = inportb(mixer_data);
++            outportb(mixer_data, hidden->mixer_output | 0x22);
++
++            // The first sample is only played on the left side after a silent one.
++            ProgramLowDMA(hidden->dma_channel, physical, 1, false);
++            StartSingleCycleDMA(1);
++            const Uint64 deadline = SDL_GetTicksNS() + SDL_MS_TO_NS(100);
++            while (isr_underruns == 0 && (SDL_GetTicksNS() < deadline)) {
++                SDL_DelayPrecise(SDL_US_TO_NS(100));
++            }
++            isr_underruns = 0;
++            ProgramLowDMA(hidden->dma_channel, physical, hidden->dma_buflen, true);
++        }
++
+         // Pre-SB16 (DSP < 4): set sample rate via Time Constant
+         // Time Constant = 256 - (1000000 / (channels * freq))
+         // In stereo mode the SB Pro interleaves L/R samples, so the effective
+         // hardware rate is channels * freq.
+         const int effective_rate = device->spec.channels * device->spec.freq;
+-        const Uint8 time_constant = (Uint8)(256 - (1000000 / effective_rate));
++        const Uint8 time_constant = (Uint8)(256 - ((1000000 + effective_rate / 2) / effective_rate));
+         WriteSoundBlasterDSP(0x40); // set time constant
+         WriteSoundBlasterDSP(time_constant);
+ 
+-        // SB Pro (DSP 3.x): enable or disable stereo via mixer register 0x0E
+-        if (soundblaster_version >= 3) {
+-            const int mixer_addr = soundblaster_base_port + 0x04;
+-            const int mixer_data = soundblaster_base_port + 0x05;
+-            outportb(mixer_addr, 0x0E); // select output/stereo register
+-            if (device->spec.channels == 2) {
+-                outportb(mixer_data, inportb(mixer_data) | 0x02); // set bit 1 = stereo
+-            } else {
+-                outportb(mixer_data, inportb(mixer_data) & ~0x02); // clear bit 1 = mono
+-            }
++        if (soundblaster_version < 2) {
++            // the ISR starts the next block
++            StartSingleCycleDMA(hidden->chunk_size);
++        } else {
++            // start 8-bit auto-initialize DMA mode
++            // block_size is in bytes for 8-bit, and it's the half-buffer size minus 1
++            const int block_size = hidden->chunk_size - 1;
++            WriteSoundBlasterDSP(0x48); // set DSP block transfer size
++            WriteSoundBlasterDSP((Uint8)(block_size & 0xFF));
++            WriteSoundBlasterDSP((Uint8)(block_size >> 8));
++            WriteSoundBlasterDSP(device->spec.channels == 2 ? 0x90 : 0x1C); // stereo is only supported in high-speed mode
+         }
+-
+-        // start 8-bit auto-initialize DMA mode
+-        // block_size is in bytes for 8-bit, and it's the half-buffer size minus 1
+-        const int block_size = (hidden->dma_buflen / 2) - 1;
+-        WriteSoundBlasterDSP(0x48); // set DSP block transfer size
+-        WriteSoundBlasterDSP((Uint8)(block_size & 0xFF));
+-        WriteSoundBlasterDSP((Uint8)(block_size >> 8));
+-        // NOTE: DSP 1.x does not support auto-init (0x1C). Those cards are extremely
+-        // rare and would need single-cycle transfers re-triggered from the ISR.
+-        // For now we use 0x1C anyway and hope for the best on DSP 1.x hardware.
+-        WriteSoundBlasterDSP(0x1C); // 8-bit auto-init DMA playback
+     }
+ 
+     SDL_Log("SoundBlaster opened!");
+@@ -460,19 +519,23 @@
+     if (hidden) {
+         // Disable PCM.
+         if (hidden->is_16bit) {
+-            WriteSoundBlasterDSP(0xDA); // exit 16-bit auto-init DMA
++            WriteSoundBlasterDSP(0xD5); // halt 16-bit DMA
++            WriteSoundBlasterDSP(0xD9); // exit 16-bit auto-init DMA
+             WriteSoundBlasterDSP(0xD3); // turn off the speaker
+         } else {
++            if (device->spec.channels == 2) {
++                // The DSP ignores commands in high-speed mode, only a reset ends it.
++                ResetSoundBlasterDSP();
++                ReadSoundBlasterDSP();
++            }
+             WriteSoundBlasterDSP(0xD0); // halt 8-bit DMA
+             WriteSoundBlasterDSP(0xDA); // exit auto-init DMA
+             WriteSoundBlasterDSP(0xD3); // turn off the speaker
+ 
+-            // SB Pro: reset stereo bit in mixer register 0x0E
+-            if (soundblaster_version >= 3) {
+-                const int mixer_addr = soundblaster_base_port + 0x04;
+-                const int mixer_data = soundblaster_base_port + 0x05;
+-                outportb(mixer_addr, 0x0E);
+-                outportb(mixer_data, inportb(mixer_data) & ~0x02); // clear stereo bit
++            // SB Pro: restore mixer register 0x0E
++            if (device->spec.channels == 2) {
++                outportb(soundblaster_base_port + 0x04, 0x0E);
++                outportb(soundblaster_base_port + 0x05, hidden->mixer_output);
+             }
+         }
+ 
+@@ -480,7 +543,7 @@
+ 
+         // disable DMA — mask the appropriate DMA channel.
+         if (hidden->dma_buffer) {
+-            if (hidden->is_16bit) {
++            if (hidden->dma_channel >= 4) {
+                 outportb(0xD4, 0x04 | hidden->dma_channel); // mask high DMA channel (channels 5-7)
+             } else {
+                 outportb(0x0A, 0x04 | hidden->dma_channel); // mask low DMA channel (channels 0-3)
+--- a/src/audio/dos/SDL_dosaudio_sb.h
++++ b/src/audio/dos/SDL_dosaudio_sb.h
+@@ -32,6 +32,7 @@
+     size_t dma_buflen;
+     int dma_channel;
+     bool is_16bit;
++    Uint8 mixer_output; // original output register of the SB Pro mixer
+     _go32_dpmi_seginfo dma_seginfo;
+     DOS_InterruptHook interrupt_hook;
+ 
+@@ -40,6 +41,9 @@
+     volatile int ring_read;  // read position (advanced by IRQ handler only)
+     volatile int ring_write; // write position (advanced by audio thread only)
+     int ring_size;           // total ring buffer size (power-of-2, multiple of chunk_size)
++    int target_size;         // the ring is only filled up to this size to keep the latency low
++    int underruns;           // number of underruns when target_size was changed
++    Uint64 last_change;      // time when target_size was changed
+     int chunk_size;          // == device->buffer_size (one DMA half-buffer worth)
+     Uint8 *staging_buffer;   // audio thread writes here, then commits to ring
+ };
+--- a/src/core/dos/SDL_dos_scheduler.h
++++ b/src/core/dos/SDL_dos_scheduler.h
+@@ -22,86 +22,9 @@
+ #ifndef SDL_dos_scheduler_h_
+ #define SDL_dos_scheduler_h_
+ 
+-#include "SDL_internal.h"
+-#include <setjmp.h>
++#include <sched.h>
+ 
+-#ifdef __cplusplus
+-extern "C" {
+-#endif
+-
+-// Maximum number of cooperative threads. DOS doesn't need many —
+-// typically just main thread + audio thread + maybe a loading thread.
+-#define DOS_MAX_THREADS 16
+-
+-// Default stack size for new threads (64 KB)
+-#define DOS_DEFAULT_STACK_SIZE (64 * 1024)
+-
+-// Thread states
+-typedef enum
+-{
+-    DOS_THREAD_FREE = 0, // Slot is available
+-    DOS_THREAD_READY,    // Runnable
+-    DOS_THREAD_RUNNING,  // Currently executing
+-    DOS_THREAD_BLOCKED,  // Waiting on a semaphore/mutex
+-    DOS_THREAD_FINISHED  // Thread function returned
+-} DOS_ThreadState;
+-
+-// Per-thread context
+-typedef struct DOS_ThreadContext
+-{
+-    jmp_buf env; // Saved CPU state for context switch
+-    DOS_ThreadState state;
+-    int id;           // Thread ID (index into thread table)
+-    void *stack_base; // malloc'd stack memory
+-    size_t stack_size;
+-    int exit_status; // Return value from thread function
+-
+-    // Entry point
+-    int (*entry_fn)(void *);
+-    void *entry_arg;
+-
+-    // Join support
+-    volatile bool finished; // Set when thread function returns
+-    int join_waiter;        // ID of thread waiting in WaitThread, or -1
+-} DOS_ThreadContext;
+-
+-// Initialize the scheduler. Must be called before any thread operations.
+-// Registers the calling context as thread 0 (the main thread).
+-void DOS_SchedulerInit(void);
+-
+-// Shut down the scheduler.
+-void DOS_SchedulerQuit(void);
+-
+-// Create a new thread. Returns thread ID (>0) on success, -1 on failure.
+-// The thread starts in READY state and will run when yielded to.
+-int DOS_CreateThread(int (*fn)(void *), void *arg, size_t stack_size);
+-
+-// Yield the current thread's timeslice. Switches to the next runnable thread
+-// using round-robin scheduling. If no other thread is runnable, returns
+-// immediately (no-op). This is the core cooperative scheduling primitive.
+-void DOS_Yield(void);
+-
+-// Mark a thread as finished and yield. Called when a thread's entry
+-// function returns.
+-void DOS_ExitThread(int status);
+-
+-// Block until the specified thread finishes. Returns the thread's exit status.
+-int DOS_JoinThread(int thread_id);
+-
+-// Get the current thread's ID.
+-int DOS_GetCurrentThreadID(void);
+-
+-// Mark a thread as READY (used by semaphore signal to wake a blocked thread).
+-void DOS_WakeThread(int thread_id);
+-
+-// Mark the current thread as BLOCKED and yield (used by semaphore wait).
+-void DOS_BlockCurrentThread(void);
+-
+-// Destroy a thread's resources (stack, etc). Thread must be FINISHED or FREE.
+-void DOS_DestroyThread(int thread_id);
+-
+-#ifdef __cplusplus
+-}
+-#endif
++// The threads of the C library are cooperative.
++#define DOS_Yield() sched_yield()
+ 
+ #endif // SDL_dos_scheduler_h_
+--- a/src/joystick/dos/SDL_sysjoystick.c
++++ b/src/joystick/dos/SDL_sysjoystick.c
+@@ -22,10 +22,10 @@
+ 
+ #ifdef SDL_JOYSTICK_DOS
+ 
+-#include <limits.h>
+ #include <pc.h> /* for inportb */
+ #include <time.h>
+ 
++#include "../../core/dos/SDL_dos.h"
+ #include "../SDL_joystick_c.h"
+ #include "../SDL_sysjoystick.h"
+ 
+@@ -49,7 +49,6 @@
+     int axis_min[2];    /* minimum raw axis values seen */
+     int axis_max[2];    /* maximum raw axis values seen */
+     int axis_center[2]; /* center raw axis values (captured on first read) */
+-    bool calibrated;    /* whether we've seen enough range */
+ };
+ 
+ /*
+@@ -67,6 +66,8 @@
+     *axis_x = -1;
+     *axis_y = -1;
+ 
++    /* An interrupt would look like a movement of the stick */
++    DOS_DisableInterrupts();
+     outportb(GAMEPORT, 0xFF);
+     start = uclock();
+     do {
+@@ -81,6 +82,7 @@
+             pending &= ~GAMEPORT_AXIS_Y;
+         }
+     } while (pending && elapsed < (UCLOCKS_PER_SEC / 500)); /* 2 ms */
++    DOS_EnableInterrupts();
+ }
+ 
+ /*
+@@ -104,6 +106,13 @@
+         return 0; /* axis not connected, report center */
+     }
+ 
++    if (hwdata->axis_max[axis] == 0) {
++        /* Assume that the stick is centered. The range grows when it is moved further. */
++        hwdata->axis_center[axis] = raw;
++        hwdata->axis_min[axis] = raw / 2;
++        hwdata->axis_max[axis] = raw + raw / 2;
++    }
++
+     if (raw < hwdata->axis_min[axis]) {
+         hwdata->axis_min[axis] = raw;
+     }
+@@ -111,15 +120,6 @@
+         hwdata->axis_max[axis] = raw;
+     }
+ 
+-    if (!hwdata->calibrated) {
+-        hwdata->axis_center[axis] = raw;
+-        /* Consider calibrated once we've seen some range on either axis */
+-        if ((hwdata->axis_max[0] - hwdata->axis_min[0]) > 20 ||
+-            (hwdata->axis_max[1] - hwdata->axis_min[1]) > 20) {
+-            hwdata->calibrated = true;
+-        }
+-    }
+-
+     range = hwdata->axis_max[axis] - hwdata->axis_min[axis];
+     if (range < 10) {
+         range = 10; /* avoid division issues */
+@@ -167,14 +167,6 @@
+     if (!hwdata) {
+         return false;
+     }
+-
+-    hwdata->axis_min[0] = INT_MAX;
+-    hwdata->axis_min[1] = INT_MAX;
+-    hwdata->axis_max[0] = 0;
+-    hwdata->axis_max[1] = 0;
+-    hwdata->axis_center[0] = 0;
+-    hwdata->axis_center[1] = 0;
+-    hwdata->calibrated = false;
+ 
+     joystick->hwdata = hwdata;
+     joystick->naxes = 2;
+--- a/src/thread/dos/SDL_systhread.c
++++ b/src/thread/dos/SDL_systhread.c
+@@ -20,38 +20,34 @@
+ */
+ #include "SDL_internal.h"
+ 
+-#ifdef SDL_THREAD_DOS
++#ifdef SDL_THREAD_PTHREAD
+ 
+-/* DOS thread management routines for SDL — cooperative threading via
+-   the DOS mini-scheduler (no OS-level threads on DOS). */
++#include <pthread.h>
+ 
+-#include "../../core/dos/SDL_dos_scheduler.h"
+ #include "../SDL_systhread.h"
+ #include "../SDL_thread_c.h"
+ 
+-static int ThreadEntry(void *arg)
++static void *RunThread(void *data)
+ {
+-    SDL_Thread *thread = (SDL_Thread *)arg;
+-    SDL_RunThread(thread);
+-    return 0;
++    SDL_RunThread((SDL_Thread *)data);
++    return NULL;
+ }
+ 
+ bool SDL_SYS_CreateThread(SDL_Thread *thread,
+                           SDL_FunctionPointer pfnBeginThread,
+                           SDL_FunctionPointer pfnEndThread)
+ {
+-    /* Ensure the scheduler is initialized (idempotent) */
+-    DOS_SchedulerInit();
++    pthread_attr_t type;
++    pthread_attr_init(&type);
++    if (thread->stacksize) {
++        pthread_attr_setstacksize(&type, thread->stacksize);
++    }
+ 
+-    size_t stack_size = thread->stacksize;
+-
+-    int tid = DOS_CreateThread(ThreadEntry, thread, stack_size);
+-    if (tid < 0) {
+-        return SDL_SetError("DOS_CreateThread() failed — no free thread slots");
++    if (pthread_create(&thread->handle, &type, RunThread, thread) != 0) {
++        return SDL_SetError("Not enough resources to create thread");
+     }
+ 
+-    thread->handle = tid;
+-    thread->threadid = (SDL_ThreadID) tid;
++    thread->threadid = (SDL_ThreadID)thread->handle;
+ 
+     return true;
+ }
+@@ -63,20 +59,17 @@
+ 
+ SDL_ThreadID SDL_GetCurrentThreadID(void)
+ {
+-    return (SDL_ThreadID)DOS_GetCurrentThreadID();
++    return (SDL_ThreadID)pthread_self();
+ }
+ 
+ void SDL_SYS_WaitThread(SDL_Thread *thread)
+ {
+-    DOS_JoinThread(thread->handle);
+-    DOS_DestroyThread(thread->handle);
++    pthread_join(thread->handle, NULL);
+ }
+ 
+ void SDL_SYS_DetachThread(SDL_Thread *thread)
+ {
+-    /* For cooperative threads, detach is a no-op. The thread will clean
+-       itself up when it finishes. In practice, SDL's thread code handles
+-       the detach lifecycle via atomics in SDL_RunThread. */
++    pthread_detach(thread->handle);
+ }
+ 
+ bool SDL_SYS_SetThreadPriority(SDL_ThreadPriority priority)
+@@ -92,4 +85,4 @@
+     return false;
+ }
+ 
+-#endif /* SDL_THREAD_DOS */
++#endif /* SDL_THREAD_PTHREAD */
+--- a/src/video/dos/SDL_dosevents.c
++++ b/src/video/dos/SDL_dosevents.c
+@@ -30,6 +30,7 @@
+ #include "SDL_dosvideo.h"
+ 
+ #include "../../core/dos/SDL_dos_scheduler.h"
++#include "SDL_doscodepages.h"
+ #include "SDL_dosevents_c.h"
+ 
+ // PS/2 keyboard controller port
+@@ -140,7 +141,7 @@
+     /* 0x053 */ SDL_SCANCODE_KP_PERIOD,
+     /* 0x054 */ SDL_SCANCODE_UNKNOWN,
+     /* 0x055 */ SDL_SCANCODE_UNKNOWN,
+-    /* 0x056 */ SDL_SCANCODE_UNKNOWN,
++    /* 0x056 */ SDL_SCANCODE_NONUSBACKSLASH,
+     /* 0x057 */ SDL_SCANCODE_F11,
+     /* 0x058 */ SDL_SCANCODE_F12
+ };
+@@ -248,24 +249,150 @@
+     /* 0x5D */ SDL_SCANCODE_APPLICATION
+ };
+ 
+-static Uint8 keyevents_ringbuffer[256];
++// Head and tail of the keyboard buffer in the BIOS data area
++#define BIOS_KEYBOARD_HEAD 0x41A
++#define BIOS_KEYBOARD_TAIL 0x41C
++
++static struct
++{
++    Uint8 scancode;
++    Uint16 text_end; // tail of the BIOS keyboard buffer before this key
++} keyevents_ringbuffer[256];
+ static int keyevents_head = 0;
+ static int keyevents_tail = 0;
+ 
+-static void DOSVESA_DrainBIOSKeyboardBuffer(void)
++// Upper half of the active code page
++static const Uint16 *codepage;
++
++static void DOSVESA_InitCodepage(void)
+ {
+     __dpmi_regs regs;
+-    for (;;) {
+-        regs.h.ah = 0x01; // BIOS: check for keystroke
+-        __dpmi_int(0x16, &regs);
+-        if (regs.x.flags & 0x40) { // ZF set = buffer empty
+-            break;
++    regs.x.ax = 0x6601; // DOS: get global code page
++    __dpmi_int(0x21, &regs);
++    const Uint16 active = (regs.x.flags & 1) ? 437 : regs.x.bx;
++
++    codepage = codepages[0].chars;
++    for (int i = 0; i < SDL_arraysize(codepages); i++) {
++        if (codepages[i].id == active) {
++            codepage = codepages[i].chars;
+         }
+-        regs.h.ah = 0x00; // BIOS: read keystroke (removes it)
++    }
++}
++
++// We chain IRQ1 to the BIOS. It or the keyboard driver translate the keys
++// according to the keyboard layout. Their buffer has to be drained continuously
++// to prevent beeps when it is full.
++static void DOSVESA_PumpText(Uint16 end)
++{
++    Uint16 head;
++    while ((head = _farpeekw(_dos_ds, BIOS_KEYBOARD_HEAD)) != end && head != _farpeekw(_dos_ds, BIOS_KEYBOARD_TAIL)) {
++        __dpmi_regs regs;
++        regs.h.ah = 0x10; // BIOS: read enhanced keystroke (removes it)
+         __dpmi_int(0x16, &regs);
++        const Uint8 c = regs.h.al;
++        const bool is_cursor_key = c == 0xE0 && regs.h.ah >= 0x47;
++        if (c >= 0x20 && c != 0x7F && !is_cursor_key) {
++            char text[5];
++            *SDL_UCS4ToUTF8(c < 0x80 ? c : codepage[c - 0x80], text) = '\0';
++            SDL_SendKeyboardText(text);
++        }
+     }
+ }
+ 
++// Scancodes, followed by mouse buttons
++static struct
++{
++    bool pressed;     // state that was sent
++    bool old_pressed; // state that was sent by the previous pump
++    bool postponed;   // the state was changed again, which is sent by the next pump
++} buttons[SDL_SCANCODE_COUNT + SDL_BUTTON_RIGHT + 1];
++static bool any_pressed; // by the current pump
++
++static void DOSVESA_SendButton(int button, bool pressed)
++{
++    buttons[button].pressed = pressed;
++    any_pressed |= pressed;
++    if (button < SDL_SCANCODE_COUNT) {
++        SDL_SendKeyboardKey(0, SDL_GLOBAL_KEYBOARD_ID, 0, (SDL_Scancode)button, pressed);
++    } else {
++        SDL_SendMouseButton(0, SDL_GetMouse()->focus, SDL_DEFAULT_MOUSE_ID, button - SDL_SCANCODE_COUNT, pressed);
++    }
++}
++
++// With low frame rates a button is often pressed and released between two pumps. The
++// program would not see that in the state of the button if both were sent at once.
++// Modifiers also stay pressed for the keys that were pressed with them.
++static void DOSVESA_HandleButton(int button, bool pressed)
++{
++    const bool changed = pressed != (buttons[button].pressed != buttons[button].postponed);
++    const bool modifier_released = !pressed && button >= SDL_SCANCODE_LCTRL && button <= SDL_SCANCODE_RGUI;
++
++    if (buttons[button].postponed) {
++        if (!changed) {
++            return;
++        }
++        buttons[button].postponed = false;
++        DOSVESA_SendButton(button, !buttons[button].pressed);
++    }
++
++    if (changed && (pressed == buttons[button].old_pressed || (modifier_released && any_pressed))) {
++        buttons[button].postponed = true;
++    } else {
++        DOSVESA_SendButton(button, pressed);
++    }
++}
++
++static void DOSVESA_SendPostponedButtons(void)
++{
++    any_pressed = false;
++    for (int i = 0; i < SDL_arraysize(buttons); i++) {
++        buttons[i].old_pressed = buttons[i].pressed;
++        if (buttons[i].postponed) {
++            buttons[i].postponed = false;
++            DOSVESA_SendButton(i, !buttons[i].pressed);
++        }
++    }
++}
++
++static void DOSVESA_PumpMouse(SDL_VideoDevice *device, SDL_Mouse *mouse)
++{
++    static const Uint8 mouse_buttons[] = { SDL_BUTTON_LEFT, SDL_BUTTON_RIGHT, SDL_BUTTON_MIDDLE };
++    const SDL_VideoData *viddata = device->internal;
++    __dpmi_regs regs;
++
++    regs.x.ax = 0x3; // read wheel, mouse buttons and position.
++    __dpmi_int(0x33, &regs);
++    const Sint8 wheel = viddata->mouse_has_wheel ? (Sint8)regs.h.bh : 0;
++    const int x = (int)(Sint16)regs.x.cx;
++    const int y = (int)(Sint16)regs.x.dx;
++
++    // Move first, so buttons are pressed at the new position.
++    if (!mouse->relative_mode) {
++        SDL_SendMouseMotion(0, mouse->focus, SDL_DEFAULT_MOUSE_ID, false, x, y);
++    } else {
++        regs.x.ax = 0xB; // read motion counters
++        __dpmi_int(0x33, &regs);
++        // values returned here are -32768 to 32767
++        SDL_SendMouseMotion(0, mouse->focus, SDL_DEFAULT_MOUSE_ID, true, (Sint16)regs.x.cx, (Sint16)regs.x.dx);
++    }
++
++    for (int i = 0; i < SDL_arraysize(mouse_buttons); i++) {
++        const int button = SDL_SCANCODE_COUNT + mouse_buttons[i];
++        regs.x.ax = 0x5; // read button state and number of presses since the last call, so short clicks aren't missed.
++        regs.x.bx = i;
++        __dpmi_int(0x33, &regs);
++        for (int presses = regs.x.bx; presses > 0; presses--) {
++            DOSVESA_HandleButton(button, false);
++            DOSVESA_HandleButton(button, true);
++        }
++        DOSVESA_HandleButton(button, (regs.x.ax & (1 << i)) != 0);
++    }
++
++    if (wheel) {
++        SDL_SendMouseWheel(0, mouse->focus, SDL_DEFAULT_MOUSE_ID, 0.0f, -wheel, SDL_MOUSEWHEEL_NORMAL);
++    }
++}
++
+ void DOSVESA_PumpEvents(SDL_VideoDevice *device)
+ {
+     /* Give cooperative threads a chance to run.  Audio mixing now runs
+@@ -277,8 +404,11 @@
+     static bool is_extended = false;
+     static int pause_sequence_remaining = 0;
+ 
++    DOSVESA_SendPostponedButtons();
++
+     while (keyevents_head != keyevents_tail) {
+-        const Uint8 event = keyevents_ringbuffer[keyevents_tail];
++        const Uint8 event = keyevents_ringbuffer[keyevents_tail].scancode;
++        DOSVESA_PumpText(keyevents_ringbuffer[keyevents_tail].text_end);
+         keyevents_tail = (keyevents_tail + 1) & (SDL_arraysize(keyevents_ringbuffer) - 1);
+ 
+         // Handle remaining bytes of E1 Pause key sequence (E1 1D 45 E1 9D C5).
+@@ -290,8 +420,8 @@
+         // Pause key sends a multi-byte sequence: E1 1D 45 E1 9D C5. Emit PAUSE press+release and consume the rest.
+         if (event == SCANCODE_PREFIX_PAUSE) {
+             pause_sequence_remaining = 5; // skip the next 5 bytes
+-            SDL_SendKeyboardKey(0, SDL_GLOBAL_KEYBOARD_ID, 0, SDL_SCANCODE_PAUSE, true);
+-            SDL_SendKeyboardKey(0, SDL_GLOBAL_KEYBOARD_ID, 0, SDL_SCANCODE_PAUSE, false);
++            DOSVESA_HandleButton(SDL_SCANCODE_PAUSE, true);
++            DOSVESA_HandleButton(SDL_SCANCODE_PAUSE, false);
+             continue;
+         }
+ 
+@@ -317,64 +447,24 @@
+         }
+ 
+         if (sc != SDL_SCANCODE_UNKNOWN) {
+-            SDL_SendKeyboardKey(0, SDL_GLOBAL_KEYBOARD_ID, 0, sc, pressed);
+-
+-            // Generate text input events for key-down on printable characters.
+-            // SDL keycodes below SDLK_SCANCODE_MASK are Unicode codepoints.
+-            if (pressed) {
+-                SDL_Keymod mod = SDL_GetModState();
+-                if (!(mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT))) {
+-                    SDL_Keycode keycode = SDL_GetKeyFromScancode(sc, mod, false);
+-                    if (keycode > 0 && keycode < SDLK_SCANCODE_MASK && !SDL_iscntrl((int)keycode)) {
+-                        char text[5];
+-                        char *end = SDL_UCS4ToUTF8((Uint32)keycode, text);
+-                        *end = '\0';
+-                        SDL_SendKeyboardText(text);
+-                    }
+-                }
+-            }
++            DOSVESA_HandleButton(sc, pressed);
+         }
+     }
+ 
+-    // We chain IRQ1 to BIOS, so drain its keyboard queue continuously to prevent
+-    // BIOS buffer overflow beeps during long key autorepeat.
+-    DOSVESA_DrainBIOSKeyboardBuffer();
++    DOSVESA_PumpText(_farpeekw(_dos_ds, BIOS_KEYBOARD_TAIL));
+ 
+     SDL_Mouse *mouse = SDL_GetMouse();
+     if (mouse->internal) { // if non-NULL, there's a mouse detected on the system.
+-        __dpmi_regs regs;
+-
+-        regs.x.ax = 0x3; // read mouse buttons and position.
+-        __dpmi_int(0x33, &regs);
+-        const Uint16 buttons = (int)(Sint16)regs.x.bx;
+-
+-        SDL_SendMouseButton(0, mouse->focus, SDL_DEFAULT_MOUSE_ID, SDL_BUTTON_LEFT, (buttons & (1 << 0)) != 0);
+-        SDL_SendMouseButton(0, mouse->focus, SDL_DEFAULT_MOUSE_ID, SDL_BUTTON_RIGHT, (buttons & (1 << 1)) != 0);
+-        SDL_SendMouseButton(0, mouse->focus, SDL_DEFAULT_MOUSE_ID, SDL_BUTTON_MIDDLE, (buttons & (1 << 2)) != 0);
+-
+-        if (!mouse->relative_mode) {
+-            const int x = (int)(Sint16)regs.x.cx; // part of function 0x3's return value.
+-            const int y = (int)(Sint16)regs.x.dx;
+-            SDL_SendMouseMotion(0, mouse->focus, SDL_DEFAULT_MOUSE_ID, false, x, y);
+-        } else {
+-            regs.x.ax = 0xB; // read motion counters
+-            __dpmi_int(0x33, &regs);
+-            // values returned here are -32768 to 32767
+-            const SDL_VideoData *viddata = device->internal;
+-            const float MICKEYS_PER_HPIXEL = viddata->mickeys_per_hpixel;
+-            const float MICKEYS_PER_VPIXEL = viddata->mickeys_per_vpixel;
+-            const int mickeys_x = (int)(Sint16)regs.x.cx;
+-            const int mickeys_y = (int)(Sint16)regs.x.dx;
+-            SDL_SendMouseMotion(0, mouse->focus, SDL_DEFAULT_MOUSE_ID, true, mickeys_x / MICKEYS_PER_HPIXEL, mickeys_y / MICKEYS_PER_VPIXEL);
+-        }
++        DOSVESA_PumpMouse(device, mouse);
+     }
+ }
+ 
+ static void KeyboardIRQHandler(void) // this is wrapped in a thing that handles IRET, etc.
+ {
+-    keyevents_ringbuffer[keyevents_head] = inportb(KBD_DATA_PORT);
++    keyevents_ringbuffer[keyevents_head].scancode = inportb(KBD_DATA_PORT);
++    keyevents_ringbuffer[keyevents_head].text_end = _farpeekw(_dos_ds, BIOS_KEYBOARD_TAIL);
+     keyevents_head = (keyevents_head + 1) & (SDL_arraysize(keyevents_ringbuffer) - 1);
+-    DOS_EndOfInterrupt(1);
++    // The BIOS signals the end of the interrupt.
+ }
+ static void KeyboardIRQHandler_End(void) {} // end-of-ISR label for memory locking
+ 
+@@ -382,11 +472,14 @@
+ {
+     SDL_VideoData *data = device->internal;
+ 
++    DOSVESA_InitCodepage();
++
+     // Lock ISR code and data to prevent page faults during interrupts
+     DOS_LockCode(KeyboardIRQHandler, KeyboardIRQHandler_End);
+     DOS_LockVariable(keyevents_ringbuffer);
+     DOS_LockVariable(keyevents_head);
+     DOS_LockVariable(keyevents_tail);
++    DOS_LockVariable(_go32_info_block); // for _dos_ds
+ 
+     DOS_HookInterrupt(1, KeyboardIRQHandler, &data->keyboard_interrupt_hook);
+ }
+@@ -398,7 +491,7 @@
+ 
+     // Drain the BIOS keyboard buffer so held keys (like ESC) don't
+     // bleed through to the DOS command line after we exit.
+-    DOSVESA_DrainBIOSKeyboardBuffer();
++    DOSVESA_PumpText(_farpeekw(_dos_ds, BIOS_KEYBOARD_TAIL));
+ }
+ 
+ #endif // SDL_VIDEO_DRIVER_DOSVESA
+--- a/src/video/dos/SDL_dosframebuffer.c
++++ b/src/video/dos/SDL_dosframebuffer.c
+@@ -382,6 +382,8 @@
+     if (win_func_ptr) {
+         regs.x.cs = (Uint16)(win_func_ptr >> 16);
+         regs.x.ip = (Uint16)(win_func_ptr & 0xFFFF);
++        regs.x.ss = __dpmi_int_ss;
++        regs.x.sp = __dpmi_int_sp;
+         __dpmi_simulate_real_mode_procedure_retf(&regs);
+     } else {
+         regs.x.ax = 0x4F05;
+@@ -650,7 +652,7 @@
+             __dpmi_regs regs;
+             SDL_zero(regs);
+             regs.x.ax = 0x4F07;
+-            regs.x.bx = 0x0080;
++            regs.x.bx = 0x0000;
+             regs.x.cx = 0;
+             regs.x.dx = first_scanline;
+             __dpmi_int(0x10, &regs);
+@@ -929,12 +931,12 @@
+             }
+ 
+             // Flip: make the back page (which we just drew to) the visible page.
+-            // Always use subfunction 0x0080 (set display start, don't wait) —
++            // Always use subfunction 0x0000 (set display start, don't wait) —
+             // vsync is controlled by our manual vblank wait above.
+             __dpmi_regs regs;
+             SDL_zero(regs);
+             regs.x.ax = 0x4F07;
+-            regs.x.bx = 0x0080;
++            regs.x.bx = 0x0000;
+             regs.x.cx = 0; // first pixel in scan line
+             regs.x.dx = first_scanline;
+             __dpmi_int(0x10, &regs);
+--- a/src/video/dos/SDL_dosmodes.c
++++ b/src/video/dos/SDL_dosmodes.c
+@@ -198,7 +198,7 @@
+                 int count = 0;
+                 while (DOS_PeekUint16(segoffset + count * sizeof(Uint16)) != VBE_MODELIST_END) {
+                     count++;
+-                    if (count > 64)
++                    if (count >= 256)
+                         break; // sanity limit
+                 }
+                 vesa_info->num_modes = count;
+@@ -321,6 +321,17 @@
+     return retval;
+ }
+ 
++// Only the format with the highest rank is used for every size.
++static int DisplayModeRank(const SDL_DisplayMode *mode)
++{
++    const int bpp = SDL_BITSPERPIXEL(mode->format);
++    const char *hint = SDL_GetHint("SDL_DOS_BPP");
++    if (hint && SDL_atoi(hint) == bpp) {
++        return 101;
++    }
++    return (bpp == 16) ? 100 : (bpp == 15) ? 99 : bpp;
++}
++
+ bool DOSVESA_GetDisplayModes(SDL_VideoDevice *device, SDL_VideoDisplay *sdl_display)
+ {
+     const SDL_VESAInfo *vinfo = GetVESAInfo();
+@@ -461,7 +472,7 @@
+         }
+     }
+ 
+-    // Sort modes descending: largest to smallest (by width first, then height, then bpp).
++    // Sort modes descending: largest to smallest (by width first, then height, then rank).
+     for (int i = 0; i < sdl_display->num_fullscreen_modes - 1; i++) {
+         for (int j = i + 1; j < sdl_display->num_fullscreen_modes; j++) {
+             const SDL_DisplayMode *a = &sdl_display->fullscreen_modes[i];
+@@ -473,7 +484,7 @@
+                 if (b->h > a->h) {
+                     swap = true;
+                 } else if (b->h == a->h) {
+-                    if (SDL_BITSPERPIXEL(b->format) > SDL_BITSPERPIXEL(a->format)) {
++                    if (DisplayModeRank(b) > DisplayModeRank(a)) {
+                         swap = true;
+                     }
+                 }
+@@ -486,6 +497,18 @@
+         }
+     }
+ 
++    int num_modes = 0;
++    for (int i = 0; i < sdl_display->num_fullscreen_modes; i++) {
++        SDL_DisplayMode *mode = &sdl_display->fullscreen_modes[i];
++        const SDL_DisplayMode *previous = num_modes ? &sdl_display->fullscreen_modes[num_modes - 1] : NULL;
++        if (previous && previous->w == mode->w && previous->h == mode->h) {
++            SDL_free(mode->internal);
++        } else {
++            sdl_display->fullscreen_modes[num_modes++] = *mode;
++        }
++    }
++    sdl_display->num_fullscreen_modes = num_modes;
++
+     return true;
+ }
+ 
+@@ -608,6 +631,8 @@
+                     // Call WinFuncPtr directly — faster than INT 10h.
+                     bregs.x.cs = (Uint16)(modedata->win_func_ptr >> 16);
+                     bregs.x.ip = (Uint16)(modedata->win_func_ptr & 0xFFFF);
++                    bregs.x.ss = __dpmi_int_ss;
++                    bregs.x.sp = __dpmi_int_sp;
+                     __dpmi_simulate_real_mode_procedure_retf(&bregs);
+                 } else {
+                     bregs.x.ax = 0x4F05;
+--- a/src/video/dos/SDL_dosmouse.c
++++ b/src/video/dos/SDL_dosmouse.c
+@@ -118,6 +118,14 @@
+     return true;
+ }
+ 
++static bool DOSVESA_SetRelativeMouseMode(bool enabled)
++{
++    __dpmi_regs regs;
++    regs.x.ax = 0xB; // reset motion counters
++    __dpmi_int(0x33, &regs);
++    return true;
++}
++
+ static bool DOSVESA_WarpMouse(SDL_Window *window, float x, float y)
+ {
+     return DOSVESA_WarpMouseGlobal(x, y);
+@@ -143,12 +151,11 @@
+ 
+     mouse->internal = SDL_calloc(1, 1); // just something non-NULL (and safely freeable) to say "there's a mouse available."
+ 
+-    // Query mouse sensitivity (mickeys per pixel) via INT 33h function 0x1B
++    // Enable the wheel, supported by CuteMouse
+     SDL_VideoData *data = _this->internal;
+-    regs.x.ax = 0x1B; // Get Mouse Sensitivity
++    regs.x.ax = 0x11;
+     __dpmi_int(0x33, &regs);
+-    data->mickeys_per_hpixel = (regs.x.bx > 0) ? (float)regs.x.bx : 8.0f;
+-    data->mickeys_per_vpixel = (regs.x.cx > 0) ? (float)regs.x.cx : 16.0f;
++    data->mouse_has_wheel = regs.x.ax == 0x574D; // "WM"
+ 
+     mouse->CreateCursor = DOSVESA_CreateCursor;
+     mouse->ShowCursor = DOSVESA_ShowCursor;
+@@ -156,6 +163,7 @@
+     mouse->FreeCursor = DOSVESA_FreeCursor;
+     mouse->WarpMouse = DOSVESA_WarpMouse;
+     mouse->WarpMouseGlobal = DOSVESA_WarpMouseGlobal;
++    mouse->SetRelativeMouseMode = DOSVESA_SetRelativeMouseMode;
+ 
+     SDL_SetDefaultCursor(DOSVESA_CreateDefaultCursor());
+ }
+--- a/src/video/dos/SDL_dosvideo.h
++++ b/src/video/dos/SDL_dosvideo.h
+@@ -65,9 +65,7 @@
+     void *vbe_state_buffer;       // saved VBE state (from VBE 0x4F04)
+     Uint32 vbe_state_buffer_size; // size of the state buffer
+ 
+-    // Mouse sensitivity (mickeys per pixel), queried from INT 33h function 0x1B
+-    float mickeys_per_hpixel; // horizontal mickeys per pixel (default: 8)
+-    float mickeys_per_vpixel; // vertical mickeys per pixel (default: 16)
++    bool mouse_has_wheel;
+ 
+     // Page-flipping (double-buffering) state
+     int current_page;         // 0 or 1: which page is currently displayed

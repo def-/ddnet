@@ -112,6 +112,13 @@
 #define PLATFORM_STRING "haiku"
 #endif
 
+#if defined(__DJGPP__)
+#define CONF_FAMILY_UNIX 1
+#define CONF_FAMILY_STRING "unix"
+#define CONF_PLATFORM_DOS 1
+#define PLATFORM_STRING "dos"
+#endif
+
 /* use gcc endianness definitions when available */
 #if defined(__GNUC__) && !defined(__APPLE__) && !defined(__MINGW32__) && !defined(__sun)
 #if defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)

@@ -2,7 +2,7 @@
 
 #include <gtest/gtest.h>
 
-#if defined(CONF_FAMILY_UNIX)
+#if defined(CONF_FAMILY_UNIX) && !defined(CONF_PLATFORM_DOS)
 TEST(Unix, Create)
 {
 	UNIXSOCKET Socket = net_unix_create_unnamed();

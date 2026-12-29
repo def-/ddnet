@@ -1,0 +1,450 @@
+--- a/src/fcntl.c
++++ b/src/fcntl.c
+@@ -118,9 +118,9 @@
+          return (0);
+ 
+     case F_GETFD:
++    case F_SETFD:
+          return (0); /* socket remains open across exec() */
+ 
+-    case F_SETFD:
+     case F_GETLK:
+     case F_SETLK:
+     case F_SETLKW:
+--- a/src/get_ai.c
++++ b/src/get_ai.c
+@@ -304,8 +304,32 @@
+   }
+ }
+ 
++#if defined(__DJGPP__)
++#include <pthread.h>
++
++static int do_getaddrinfo (const char *_hostname, const char *_servname,
++                           const struct addrinfo *hints, struct addrinfo **res);
++
++/* The resolver uses static buffers and yields to other threads.
++ */
+ int W32_CALL getaddrinfo (const char *_hostname, const char *_servname,
+                           const struct addrinfo *hints, struct addrinfo **res)
++{
++  static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
++  int rc;
++
++  pthread_mutex_lock (&mutex);
++  rc = do_getaddrinfo (_hostname, _servname, hints, res);
++  pthread_mutex_unlock (&mutex);
++  return (rc);
++}
++
++static int do_getaddrinfo (const char *_hostname, const char *_servname,
++                           const struct addrinfo *hints, struct addrinfo **res)
++#else
++int W32_CALL getaddrinfo (const char *_hostname, const char *_servname,
++                          const struct addrinfo *hints, struct addrinfo **res)
++#endif
+ {
+   static BOOL init = FALSE;
+   struct addrinfo      *cur, *pai, ai, ai0, sentinel;
+--- a/src/gethost.c
++++ b/src/gethost.c
+@@ -365,6 +365,15 @@
+         }
+   }
+ 
++  if (!stricmp(name, "localhost"))
++  {
++    ret->h_num_addr   = 1;
++    ret->h_address[0] = htonl (INADDR_LOOPBACK);
++    ret->h_name       = (char*) name;
++    from_where        = "RFC 6761";
++    return (TRUE);
++  }
++
+   /* Not found in linked list (hosts file or cache). Check name
+    * against our own host-name (short-name or FQDN).
+    * \todo Should return all our addresses if we're multihomed.
+--- a/src/gettod.c
++++ b/src/gettod.c
+@@ -472,6 +472,16 @@
+ 
+ int W32_CALL gettimeofday2 (struct timeval *tv, struct timezone *tz)
+ {
++#if defined(__DJGPP__)
++  struct timespec now;
++
++  clock_gettime (CLOCK_REALTIME, &now);
++  tv->tv_sec  = now.tv_sec;
++  tv->tv_usec = now.tv_nsec / 1000;
++  if (tz)
++     get_zone (tz, tv->tv_sec);
++  return (0);
++#endif
+   init_misc();
+ 
+   if (user_tick_active)
+--- a/src/misc.c
++++ b/src/misc.c
+@@ -12,6 +12,7 @@
+  */
+ 
+ #include <signal.h>
++#include <sched.h>
+ #include <limits.h>
+ #include <math.h>
+ 
+@@ -841,15 +842,11 @@
+ 
+ void os_yield (void)
+ {
+-  static BOOL do_yield = TRUE;
+-
+ #if defined(__DJGPP__)
+-  if (do_yield)
+-  {
+-    __dpmi_yield();
+-    do_yield = (errno != ENOSYS);
+-  }
++  sched_yield();
+ #else
++  static BOOL do_yield = TRUE;
++
+   if (!watt_kbhit() && do_yield)  /* watt_kbhit() to enable ^C generation */
+   {
+     IREGS reg;
+--- a/src/neterr.c
++++ b/src/neterr.c
+@@ -181,7 +181,7 @@
+   int *_imp___sys_nerr = &_w32_sys_nerr;
+ #endif
+ 
+-#if !defined(_MSC_VER) && defined(__MSDOS__)
++#if !defined(_MSC_VER) && defined(__MSDOS__) && !defined(__DJGPP__)
+ void MS_CDECL perror (const char *str)
+ {
+   if (str && *str)
+--- a/src/pcarp.c
++++ b/src/pcarp.c
+@@ -1276,6 +1276,32 @@
+ }
+ 
+ /**
++ * Like _arp_resolve(), but waits only shortly for an answer. The request
++ * remains pending, so a later call can succeed.
++ */
++BOOL W32_CALL _arp_resolve_quick (DWORD ip, eth_address *eth)
++{
++  DWORD timer;
++
++  if (_arp_lookup(ip, eth))
++     return (TRUE);
++
++  if (_arp_lookup_pending(ip) || !_arp_start_lookup(ip))
++     return (FALSE);
++
++  timer = set_timeout (50);
++  do
++  {
++    tcp_tick (NULL);
++    arp_daemon();
++    if (_arp_lookup(ip, eth))
++       return (TRUE);
++  }
++  while (!chk_timeout(timer));
++  return (FALSE);
++}
++
++/**
+  * The blocking lookup function visible to higher functions.
+  */
+ BOOL W32_CALL _arp_resolve (DWORD ip, eth_address *eth)
+--- a/src/pcarp.h
++++ b/src/pcarp.h
+@@ -73,6 +73,7 @@
+  */
+ W32_FUNC BOOL W32_CALL _arp_resolve      (DWORD ina, eth_address *eth);
+ W32_FUNC BOOL W32_CALL _arp_check_own_ip (eth_address *eth);
++W32_FUNC BOOL W32_CALL _arp_resolve_quick (DWORD ip, eth_address *eth);
+ 
+ /** New non-blocking functions, GvB 2002-09.
+  */
+--- a/src/pcconfig.c
++++ b/src/pcconfig.c
+@@ -1285,7 +1285,7 @@
+   _watt_do_exit = 0;    /* don't make watt_sock_init() call exit() */
+   rc = watt_sock_init (0, 0, sizeof(time_t));
+   _watt_do_exit = save;
+-  return (rc == 0);
++  return (rc == 0 || (survive_eth && _eth_is_init));
+ }
+ 
+ void netdb_warn (const char *fname)
+--- a/src/pcdns.c
++++ b/src/pcdns.c
+@@ -83,7 +83,7 @@
+ DWORD def_nameservers [MAX_NAMESERVERS];
+ WORD  last_nameserver = 0;
+ WORD  dns_timeout     = 0;
+-BOOL  dns_recurse     = TRUE;    /* Recurse over dotless names */
++BOOL  dns_recurse     = FALSE;   /* Recurse over dotless names */
+ BOOL  dns_do_ipv6     = TRUE;    /* Do try to resolve to IPv6 */
+ BOOL  dns_do_idna     = FALSE;   /* Convert non-ASCII names to/from ACE */
+ WORD  dns_windns      = 0;       /* How to read/write the WinDns cache */
+--- a/src/pcpkt.c
++++ b/src/pcpkt.c
+@@ -594,7 +594,8 @@
+   if (pkt_interrupt == 0)
+   {
+     outsnl (_LANG("NO PACKET DRIVER FOUND."));
+-    return (WERR_NO_DRIVER);
++    if (!survive_eth)
++       return (WERR_NO_DRIVER);
+   }
+ 
+   if (!setup_pkt_inf())
+@@ -629,6 +630,16 @@
+   }
+ #endif   /* USE_FAST_PKT */
+ 
++  if (pkt_interrupt == 0)       /* only for the loopback device */
++  {
++    _pktdevclass  = PDCLASS_ETHER;
++    _pkt_ip_ofs   = sizeof(eth_Header);
++    _pkt_type_ofs = offsetof (struct eth_Header, type);
++    _pkt_inf->pkt_ip_ofs   = _pkt_ip_ofs;
++    _pkt_inf->pkt_type_ofs = _pkt_type_ofs;
++    return (0);
++  }
++
+   if (!pkt_drvr_info())         /* get device class etc. of driver */
+      return (WERR_PKT_ERROR);
+ 
+@@ -844,7 +855,7 @@
+ {
+   DISABLE();
+ 
+-  if (_pkt_inf)
++  if (_pkt_inf && pkt_interrupt)
+   {
+     /* Don't do this by default. It may cause some (RealTek)
+      * packet-drivers to fail all further upcalls.
+--- a/src/pcsed.c
++++ b/src/pcsed.c
+@@ -369,6 +369,12 @@
+   }
+ #endif
+ 
++  if (_ip4_is_loopback_addr(my_ip_addr))  /* no network */
++  {
++    SOCK_ERRNO (ENETDOWN);
++    return (0);
++  }
++
+   /* Store the last Tx CPU timestamp (for debugging).
+    */
+ #if (DOSX)
+--- a/src/presaddr.c
++++ b/src/presaddr.c
+@@ -25,7 +25,7 @@
+ static const char *inet_ntop4 (const u_char *src, char *dst, size_t size);
+ static int         inet_pton4 (const char *src, u_char *dst);
+ 
+-#if defined(USE_IPV6)
++#if 1
+ static const char *inet_ntop6 (const u_char *src, char *dst, size_t size);
+ static int         inet_pton6 (const char *src, u_char *dst);
+ #endif
+@@ -46,7 +46,7 @@
+   {
+     case AF_INET:
+          return inet_ntop4 ((const u_char*)src, dst, size);
+-#if defined(USE_IPV6)
++#if 1
+     case AF_INET6:
+          return inet_ntop6 ((const u_char*)src, dst, size);
+ #endif
+@@ -76,7 +76,7 @@
+   {
+     case AF_INET:
+          return inet_pton4 (src, (u_char*)dst);
+-#if defined(USE_IPV6)
++#if 1
+     case AF_INET6:
+          return inet_pton6 (src, (u_char*)dst);
+ #endif
+@@ -112,7 +112,7 @@
+   return strcpy (dst, tmp);
+ }
+ 
+-#if defined(USE_IPV6)
++#if 1
+ /**
+  * Convert IPv6 binary address into presentation (printable) format
+  * \author
+@@ -280,7 +280,7 @@
+   return (1);
+ }
+ 
+-#if defined(USE_IPV6)
++#if 1
+ /**
+  * Convert presentation level address to network order binary form.
+  *
+--- a/src/receive.c
++++ b/src/receive.c
+@@ -571,8 +571,6 @@
+     sock_type *sk = (sock_type*) socket->udp_sock;
+     BOOL       ok = (tcp_tick(sk) != 0);
+ 
+-    WATT_YIELD();
+-
+     if (socket->so_error == ECONNREFUSED ||
+         (sk->udp.locflags & LF_GOT_ICMP))
+     {
+@@ -679,6 +677,8 @@
+       SOCK_ERRNO (EINTR);
+       return (-1);
+     }
++
++    WATT_YIELD();
+   }
+ 
+   if (ret > 0)
+--- a/src/sock_ini.c
++++ b/src/sock_ini.c
+@@ -292,6 +292,16 @@
+   raise (SIGABRT);
+ }
+ 
++/* The packet driver must not call a program that is not there anymore.
++ */
++static void abort_handler (int sig)
++{
++  _watt_fatal_error = TRUE;
++  signal (sig, SIG_DFL);
++  rundown_run();
++  raise (sig);
++}
++
+ #elif (DOSX & PHARLAP)
+ static void except_handler (excReg *regs)
+ {
+@@ -410,6 +420,7 @@
+   signal (SIGTRAP, except_handler);
+   signal (SIGFPE, except_handler);
+   signal (SIGILL, except_handler);
++  signal (SIGABRT, abort_handler);
+ 
+ #else
+   /*
+@@ -445,6 +456,7 @@
+   signal (SIGTRAP, SIG_DFL);
+   signal (SIGFPE, SIG_DFL);
+   signal (SIGILL, SIG_DFL);
++  signal (SIGABRT, SIG_DFL);
+ 
+ #elif defined(__BORLANDC__) && defined(SIGSEGV) && defined(SIGFPE)
+   signal (SIGSEGV, SIG_DFL);
+@@ -944,6 +956,13 @@
+   }
+ #endif
+ 
++  if (!pkt_get_vector())
++  {
++    rc = WERR_NO_DRIVER;
++    _bootp_on = _dhcp_on = _rarp_on = FALSE;
++    my_ip_addr = INADDR_LOOPBACK;
++  }
++
+   /* Test and fix configured values
+    */
+   tcp_post_init();
+@@ -976,6 +995,7 @@
+     rc = WERR_NO_IPADDR;
+     if (!survive_eth)
+        return do_exit (rc);
++    my_ip_addr = INADDR_LOOPBACK;
+   }
+ 
+   if (_pkt_inf)  /* Warn only if we have a pktdrvr/WinPcap instance */
+--- a/src/socket.c
++++ b/src/socket.c
+@@ -1431,7 +1431,7 @@
+   pull_neterr_module = 0;
+ 
+   _watt_do_exit = 0;
+-  sk_result = (watt_sock_init(0,0,0) == 0);
++  sk_result = (watt_sock_init(0,0,0) == 0 || (survive_eth && _eth_is_init));
+   if (!sk_result)
+      return (FALSE);
+ 
+@@ -1867,7 +1867,8 @@
+   int     num = 0;
+ 
+   for (socket = sk_list; socket; socket = socket->next)
+-      if (socket->so_type == SOCK_DGRAM && udp == socket->udp_sock)
++      if (socket->so_type == SOCK_DGRAM && udp == socket->udp_sock &&
++          !(socket->so_state & SS_PRIV))  /* other hosts are still reachable */
+       {
+         socket->so_state |= SS_CONN_REFUSED;
+         socket->so_error  = error;
+--- a/src/socket.h
++++ b/src/socket.h
+@@ -111,7 +111,7 @@
+  * Various sizes
+  */
+ #if defined (TARGET_IS_32BIT)
+-  #define MAX_DGRAMS        5              /* # of datagrams for broadcast */
++  #define MAX_DGRAMS        40             /* # of datagrams for broadcast */
+   #define MAX_RAW_BUFS      5              /* # of _raw_Socket in list */
+   #define MAX_RAW6_BUFS     5              /* # of _raw6_Socket in list */
+   #define MAX_PACKET_BUFS   10             /* # of elements in sock_packet_pool. Todo: make this configurable */
+--- a/src/sockopt.c
++++ b/src/sockopt.c
+@@ -266,6 +266,9 @@
+            SOCK_ERRNO (EINVAL);
+            return (-1);
+          }
++         if (s->udp_sock && (s->so_state & SS_PRIV))
++            return (0);  /* has a queue of datagrams with a fixed size */
++
+          if (s->udp_sock && s->so_proto == IPPROTO_UDP)
+             return set_recv_buf ((sock_type*)s->udp_sock, size, FALSE);
+ 
+--- a/src/transmit.c
++++ b/src/transmit.c
+@@ -404,6 +404,34 @@
+   DWORD keepalive = socket->keepalive;
+   int   rc;
+ 
++  /* Don't reopen unconnected UDP-sockets for every packet to another host.
++   * That blocks and closes the socket if the host is unreachable.
++   */
++  if (socket->so_type == SOCK_DGRAM && socket->so_family == AF_INET &&
++      (socket->so_state & SS_PRIV))
++  {
++    eth_address *eth = &socket->udp_sock->his_ethaddr;
++    DWORD        ip  = ntohl (((const struct sockaddr_in*)to)->sin_addr.s_addr);
++
++    if (!socket->remote_addr)
++       socket->remote_addr = SOCK_CALLOC (sizeof(*socket->remote_addr));
++    if (!socket->remote_addr)
++    {
++      SOCK_ERRNO (ENOMEM);
++      return (-1);
++    }
++    *socket->remote_addr = *(const struct sockaddr_in*) to;
++
++    if (ip == INADDR_BROADCAST || (~ip & ~sin_mask) == 0)
++       memset (eth, 0xFF, sizeof(*eth));
++    else if (!_arp_resolve_quick(ip, eth))
++    {
++      SOCK_ERRNO (EHOSTUNREACH);
++      return (-1);
++    }
++    return (1);
++  }
++
+   /* For SOCK_DGRAM, udp_close() will be called when (re)opening socket.
+    */
+   SOCK_ENTER_SCOPE();

@@ -13,7 +13,7 @@
 #define CLIENT_EXEC "DDNet"
 #define SERVER_EXEC "DDNet-Server"
 
-#if defined(CONF_FAMILY_WINDOWS)
+#if defined(CONF_FAMILY_WINDOWS) || defined(CONF_PLATFORM_DOS)
 #define PLAT_EXT ".exe"
 #define PLAT_NAME CONF_PLATFORM_STRING
 #elif defined(CONF_FAMILY_UNIX)
@@ -37,7 +37,11 @@
 #define PLAT_SERVER_DOWN SERVER_EXEC "-" PLAT_NAME PLAT_EXT
 
 #define PLAT_CLIENT_EXEC CLIENT_EXEC PLAT_EXT
+#if defined(CONF_PLATFORM_DOS)
+#define PLAT_SERVER_EXEC "server.mod"
+#else
 #define PLAT_SERVER_EXEC SERVER_EXEC PLAT_EXT
+#endif
 
 class CUpdaterFetchTask;
 

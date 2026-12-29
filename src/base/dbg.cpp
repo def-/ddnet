@@ -3,12 +3,14 @@
 
 #include "dbg.h"
 
+#include "detect.h"
 #include "logger.h"
 #include "str.h"
 
 #include <atomic>
 #include <cstdarg>
 #include <cstdlib>
+#include <vector>
 
 static std::atomic_bool dbg_assert_failing = false;
 static DBG_ASSERT_HANDLER dbg_assert_handler;
@@ -48,6 +50,16 @@ void dbg_break()
 	abort();
 #endif
 }
+
+#if defined(CONF_PLATFORM_DOS)
+static std::vector<char> memory_reserve(64 * 1024);
+
+extern "C" void malloc_failed_np()
+{
+	memory_reserve = std::vector<char>();
+	dbg_assert_failed("Out of memory");
+}
+#endif
 
 void dbg_assert_set_handler(DBG_ASSERT_HANDLER handler)
 {

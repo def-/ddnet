@@ -54,10 +54,10 @@ FLUSH PRIVILEGES;
 	Default value is ON for Linux, and OFF for Windows and macOS.
 
 * **-DSOFTWARE_RENDERER=[ON|OFF]** <br>
-	Whether to render with the CPU instead of OpenGL or Vulkan. Default value is OFF.
+	Whether to render with the CPU instead of OpenGL or Vulkan. Default value is OFF, except on DOS.
 
 * **-DLOW_MEMORY=[ON|OFF]** <br>
-	Whether to use less memory by loading data when it is used and limiting servers to 16 players. Default value is OFF.
+	Whether to use less memory by loading data when it is used and limiting servers to 16 players. Default value is OFF, except on DOS.
 
 * **-GNinja** <br>
 	Use the Ninja build system instead of Make. This automatically parallelizes the build and is generally faster. Compile with `ninja` instead of `make`. Install Ninja with `sudo apt install ninja-build` on Debian, `sudo pacman -S --needed ninja` on Arch Linux.
@@ -111,3 +111,7 @@ Detailed instructions can be found in [`docs/BUILDING-android.md`](/docs/BUILDIN
 ## Cross-compiling on Linux to WebAssembly via Emscripten
 
 Detailed instructions can be found in [`docs/BUILDING-emscripten.md`](/docs/BUILDING-emscripten.md).
+
+## Cross-compiling to DOS
+
+Detailed instructions can be found in [`docs/BUILDING-dos.md`](/docs/BUILDING-dos.md).

@@ -245,6 +245,12 @@ bool CImageLoader::LoadPng(CByteBufferReader &Reader, const char *pContextName, 
 	Image.m_Height = Height;
 	Image.m_Format = ImageFormatFromChannelCount(ColorChannelCount);
 	Image.Allocate();
+	if(Image.m_pData == nullptr)
+	{
+		Cleanup(false);
+		log_error("png", "failed to allocate image data.");
+		return false;
+	}
 
 	pRowPointers = new png_bytep[Height];
 	for(size_t y = 0; y < Height; ++y)

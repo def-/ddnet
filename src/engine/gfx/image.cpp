@@ -4,7 +4,10 @@
 
 #include <engine/image.h>
 
+#include <algorithm>
+#include <cstdint>
 #include <cstdlib>
+#include <limits>
 
 CImageInfo::CImageInfo(CImageInfo &&Other)
 {
@@ -88,7 +91,7 @@ const char *CImageInfo::FormatName() const
 
 size_t CImageInfo::DataSize() const
 {
-	return m_Width * m_Height * PixelSize(m_Format);
+	return std::min<uint64_t>((uint64_t)m_Width * m_Height * PixelSize(m_Format), std::numeric_limits<size_t>::max());
 }
 
 bool CImageInfo::DataEquals(const CImageInfo &Other) const

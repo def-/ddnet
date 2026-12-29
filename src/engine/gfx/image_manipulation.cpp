@@ -7,6 +7,7 @@
 
 #include <engine/image.h>
 
+#include <algorithm>
 #include <cstdlib>
 
 bool ConvertToRgba(uint8_t *pDest, const CImageInfo &SourceImage)
@@ -121,25 +122,23 @@ void ColorizeWithHueRect(CImageInfo &Image, float Hue, float Sat, size_t StartX,
 	dbg_assert(Image.m_Format == CImageInfo::FORMAT_RGB || Image.m_Format == CImageInfo::FORMAT_RGBA, "Invalid image format");
 	dbg_assert(StartX + Width <= Image.m_Width && StartY + Height <= Image.m_Height, "Image rect is out of range");
 
+	uint8_t aaColors[256][3];
+	for(int Lightness = 0; Lightness < 256; ++Lightness)
+	{
+		const ColorRGBA Color = color_cast<ColorRGBA>(ColorHSLA(Hue, Sat, Lightness / 255.0f, 1.0f));
+		aaColors[Lightness][0] = static_cast<uint8_t>(Color.r * 255.0f);
+		aaColors[Lightness][1] = static_cast<uint8_t>(Color.g * 255.0f);
+		aaColors[Lightness][2] = static_cast<uint8_t>(Color.b * 255.0f);
+	}
+
 	const size_t Step = Image.PixelSize();
 	for(size_t PixelY = StartY; PixelY < StartY + Height; ++PixelY)
 	{
 		for(size_t PixelX = StartX; PixelX < StartX + Width; ++PixelX)
 		{
-			const size_t PixelIndex = PixelY * Image.m_Width + PixelX;
-			uint8_t &R = Image.m_pData[PixelIndex * Step];
-			uint8_t &G = Image.m_pData[PixelIndex * Step + 1];
-			uint8_t &B = Image.m_pData[PixelIndex * Step + 2];
-
-			ColorRGBA PixelColor(R / 255.0f, G / 255.0f, B / 255.0f, 1.0f);
-			ColorHSLA PixelColorHSLA = color_cast<ColorHSLA>(PixelColor);
-			PixelColorHSLA.h = Hue;
-			PixelColorHSLA.s = Sat;
-			PixelColor = color_cast<ColorRGBA>(PixelColorHSLA);
-
-			R = static_cast<uint8_t>(PixelColor.r * 255.0f);
-			G = static_cast<uint8_t>(PixelColor.g * 255.0f);
-			B = static_cast<uint8_t>(PixelColor.b * 255.0f);
+			uint8_t *pPixel = &Image.m_pData[(PixelY * Image.m_Width + PixelX) * Step];
+			const auto [Min, Max] = std::minmax({pPixel[0], pPixel[1], pPixel[2]});
+			mem_copy(pPixel, aaColors[(Min + Max) / 2], sizeof(aaColors[0]));
 		}
 	}
 }

@@ -215,7 +215,8 @@ const char *CNetClient::ErrorString() const
 
 void CNetClient::FeedStunServer(NETADDR StunServer)
 {
-	m_pStun->FeedStunServer(StunServer);
+	if((StunServer.type & NetType()) != 0)
+		m_pStun->FeedStunServer(StunServer);
 }
 
 void CNetClient::RefreshStun()

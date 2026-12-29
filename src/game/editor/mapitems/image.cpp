@@ -1,5 +1,10 @@
 #include "image.h"
 
+#include <base/str.h>
+
+#include <engine/gfx/image_manipulation.h>
+#include <engine/storage.h>
+
 #include <game/mapitems.h>
 
 CEditorImage::CEditorImage(CEditorMap *pMap) :
@@ -22,6 +27,9 @@ void CEditorImage::OnAttach(CEditorMap *pMap)
 
 void CEditorImage::AnalyseTileFlags()
 {
+	if(m_pData == nullptr)
+		return;
+
 	std::fill(std::begin(m_aTileFlags), std::end(m_aTileFlags), 0);
 
 	size_t TileWidth = m_Width / 16;
@@ -48,6 +56,31 @@ void CEditorImage::AnalyseTileFlags()
 					m_aTileFlags[TileId] |= TILEFLAG_OPAQUE;
 			}
 	}
+}
+
+void CEditorImage::LoadExternalData()
+{
+#if defined(CONF_LOW_MEMORY)
+	char aFilename[IO_MAX_PATH_LENGTH];
+	str_format(aFilename, sizeof(aFilename), "mapres/%s.png", m_aName);
+	if(m_External && m_pData == nullptr && Graphics()->LoadPng(*this, aFilename, IStorage::TYPE_ALL))
+		ConvertToRgba(*this);
+#endif
+}
+
+void CEditorImage::UnloadExternalData()
+{
+#if defined(CONF_LOW_MEMORY)
+	if(m_External)
+	{
+		AnalyseTileFlags();
+		const size_t Width = m_Width;
+		const size_t Height = m_Height;
+		CImageInfo::Free();
+		m_Width = Width;
+		m_Height = Height;
+	}
+#endif
 }
 
 void CEditorImage::Free()

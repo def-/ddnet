@@ -1,6 +1,7 @@
 /* (c) Magnus Auvinen. See licence.txt in the root of the distribution for more information. */
 /* If you are missing that file, acquire a complete release at teeworlds.com.                */
 #include <base/dbg.h>
+#include <base/io.h>
 #include <base/log.h>
 #include <base/math.h>
 #include <base/mem.h>
@@ -21,6 +22,7 @@
 #include <cstddef>
 #include <limits>
 #include <map>
+#include <string>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -60,6 +62,23 @@ struct SGlyph
 
 	float m_aUVs[4];
 };
+
+#if defined(CONF_LOW_MEMORY)
+static unsigned long ReadFontStream(FT_Stream pStream, unsigned long Offset, unsigned char *pBuffer, unsigned long Count)
+{
+	IOHANDLE File = static_cast<IOHANDLE>(pStream->descriptor.pointer);
+	const bool SeekFailed = io_seek(File, Offset, EIoSeekOrigin::START) != 0;
+	if(Count == 0)
+		return SeekFailed ? 1 : 0;
+	return SeekFailed ? 0 : io_read(File, pBuffer, Count);
+}
+
+static void CloseFontStream(FT_Stream pStream)
+{
+	io_close(static_cast<IOHANDLE>(pStream->descriptor.pointer));
+	delete pStream;
+}
+#endif
 
 struct SGlyphKeyHash
 {
@@ -291,7 +310,11 @@ private:
 	 * The initial dimension of the atlas textures.
 	 * Results in 1 MB of memory being used per texture.
 	 */
+#if defined(CONF_LOW_MEMORY)
+	static constexpr int INITIAL_ATLAS_DIMENSION = 512;
+#else
 	static constexpr int INITIAL_ATLAS_DIMENSION = 1024;
+#endif
 
 	/**
 	 * The maximum dimension of the atlas textures.
@@ -343,6 +366,68 @@ private:
 	};
 	std::map<std::pair<int, int>, SEntityGlyph> m_EntityGlyphs;
 
+#if defined(CONF_LOW_MEMORY)
+	FT_Library m_FTLibrary;
+	IStorage *m_pStorage;
+	std::vector<std::string> m_vFontFiles;
+	std::vector<std::string> m_vUnusedFallbackNames;
+
+	FT_Face OpenFace(const char *pFilename, FT_Long FaceIndex)
+	{
+		IOHANDLE File = m_pStorage->OpenFile(pFilename, IOFLAG_READ, IStorage::TYPE_ALL);
+		if(!File)
+		{
+			log_error("textrender", "Failed to open font file '%s'", pFilename);
+			return nullptr;
+		}
+
+		FT_Stream pStream = new FT_StreamRec{};
+		pStream->size = io_length(File);
+		pStream->descriptor.pointer = File;
+		pStream->read = ReadFontStream;
+		pStream->close = CloseFontStream;
+
+		FT_Open_Args Args{};
+		Args.flags = FT_OPEN_STREAM;
+		Args.stream = pStream;
+		FT_Face Face;
+		const FT_Error Error = FT_Open_Face(m_FTLibrary, &Args, FaceIndex, &Face);
+		if(Error)
+		{
+			log_error("textrender", "Failed to load font face %ld from font file '%s': %s", FaceIndex, pFilename, FT_Error_String(Error));
+			return nullptr;
+		}
+		return Face;
+	}
+
+	FT_Face LoadFaceByName(const char *pFamilyName)
+	{
+		for(const std::string &Filename : m_vFontFiles)
+		{
+			FT_Long NumFaces = 1;
+			for(FT_Long FaceIndex = 0; FaceIndex < NumFaces; ++FaceIndex)
+			{
+				FT_Face Face = OpenFace(Filename.c_str(), FaceIndex);
+				if(!Face)
+					break;
+
+				char aFamilyStyleName[FONT_NAME_SIZE];
+				str_format(aFamilyStyleName, sizeof(aFamilyStyleName), "%s %s", Face->family_name, Face->style_name);
+				if(str_comp(pFamilyName, Face->family_name) == 0 || str_comp(pFamilyName, aFamilyStyleName) == 0)
+				{
+					log_debug("textrender", "Loaded font face %ld '%s' from font file '%s'", FaceIndex, aFamilyStyleName, Filename.c_str());
+					m_vFtFaces.push_back(Face);
+					return Face;
+				}
+
+				NumFaces = Face->num_faces;
+				FT_Done_Face(Face);
+			}
+		}
+		return nullptr;
+	}
+#endif
+
 	FT_Face GetFaceByName(const char *pFamilyName)
 	{
 		if(pFamilyName == nullptr || pFamilyName[0] == '\0')
@@ -367,6 +452,10 @@ private:
 			}
 		}
 
+#if defined(CONF_LOW_MEMORY)
+		if(!FamilyNameMatch)
+			return LoadFaceByName(pFamilyName);
+#endif
 		return FamilyNameMatch;
 	}
 
@@ -429,6 +518,12 @@ private:
 			}
 		}
 
+#if defined(CONF_LOW_MEMORY)
+		for(const std::string &FamilyName : std::exchange(m_vUnusedFallbackNames, {}))
+		{
+			AddFallbackFaceByName(FamilyName.c_str());
+		}
+#endif
 		for(const auto &FallbackFace : m_vFallbackFaces)
 		{
 			if(FallbackFace->charmap)
@@ -596,9 +691,13 @@ private:
 	}
 
 public:
-	CGlyphMap(IGraphics *pGraphics)
+	CGlyphMap(IGraphics *pGraphics, [[maybe_unused]] IStorage *pStorage, [[maybe_unused]] FT_Library FTLibrary)
 	{
 		m_pGraphics = pGraphics;
+#if defined(CONF_LOW_MEMORY)
+		m_pStorage = pStorage;
+		m_FTLibrary = FTLibrary;
+#endif
 		for(auto &pTextureData : m_apTextureData)
 		{
 			pTextureData = new uint8_t[m_TextureDimension * m_TextureDimension];
@@ -632,6 +731,18 @@ public:
 	{
 		m_vFtFaces.push_back(Face);
 	}
+
+#if defined(CONF_LOW_MEMORY)
+	void AddFontFile(const char *pFilename)
+	{
+		m_vFontFiles.emplace_back(pFilename);
+	}
+
+	void AddUnusedFallbackName(const char *pFamilyName)
+	{
+		m_vUnusedFallbackNames.emplace_back(pFamilyName);
+	}
+#endif
 
 	bool SetDefaultFaceByName(const char *pFamilyName)
 	{
@@ -1126,7 +1237,7 @@ public:
 		m_pGraphics = Kernel()->RequestInterface<IGraphics>();
 		m_pStorage = Kernel()->RequestInterface<IStorage>();
 		FT_Init_FreeType(&m_FTLibrary);
-		m_pGlyphMap = new CGlyphMap(m_pGraphics);
+		m_pGlyphMap = new CGlyphMap(m_pGraphics, m_pStorage, m_FTLibrary);
 
 		// print freetype version
 		{
@@ -1234,6 +1345,13 @@ public:
 
 				char aFontName[IO_MAX_PATH_LENGTH];
 				str_format(aFontName, sizeof(aFontName), "fonts/%s", FontFiles[FontFileIndex].u.string.ptr);
+#if defined(CONF_LOW_MEMORY)
+				if(FontFileIndex > 0)
+				{
+					m_pGlyphMap->AddFontFile(aFontName);
+					continue;
+				}
+#endif
 				void *pFontData;
 				unsigned FontDataSize;
 				if(Storage()->ReadFile(aFontName, IStorage::TYPE_ALL, &pFontData, &FontDataSize))
@@ -1314,10 +1432,14 @@ public:
 					Success = false;
 					continue;
 				}
+#if defined(CONF_LOW_MEMORY)
+				m_pGlyphMap->AddUnusedFallbackName(FallbackFaces[i].u.string.ptr);
+#else
 				if(!m_pGlyphMap->AddFallbackFaceByName(FallbackFaces[i].u.string.ptr))
 				{
 					Success = false;
 				}
+#endif
 			}
 		}
 		else

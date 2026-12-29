@@ -203,7 +203,12 @@ protected:
 			}
 		};
 
+#if defined(CONF_LOW_MEMORY)
+		std::vector<uint16_t> m_vTileColumns;
+		std::vector<uint32_t> m_vRowStarts;
+#else
 		std::vector<CTileVisual> m_vTilesOfLayer;
+#endif
 
 		CTileVisual m_BorderTopLeft;
 		CTileVisual m_BorderTopRight;

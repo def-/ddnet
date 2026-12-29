@@ -25,6 +25,7 @@ public:
 	int GetDataSize(int Index) const override;
 	void *GetData(int Index) override;
 	void *GetDataSwapped(int Index) override;
+	bool StreamData(int Index, size_t ChunkSize, const std::function<void(const uint8_t *pChunk)> &Callback) override;
 	const char *GetDataString(int Index) override;
 	std::optional<std::vector<const char *>> GetDataStringArray(int Index) override;
 	void UnloadData(int Index) override;

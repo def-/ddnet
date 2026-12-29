@@ -35,6 +35,8 @@ public:
 	CEnvelopeState &EnvEvaluator() { return m_EnvEvaluator; }
 
 private:
+	void UpdateParams();
+
 	CRenderLayerParams m_Params;
 	CMapRenderer m_MapRenderer;
 	CEnvelopeState m_EnvEvaluator;

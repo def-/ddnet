@@ -7,7 +7,9 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
 #include <memory>
+#include <vector>
 
 TEST(Datafile, ExtendedType)
 {
@@ -103,6 +105,55 @@ TEST(Datafile, StringData)
 		EXPECT_EQ(Reader.GetDataString(5), nullptr);
 		EXPECT_EQ(Reader.GetDataString(6), nullptr);
 		EXPECT_EQ(Reader.GetDataString(1000), nullptr);
+
+		Reader.Close();
+	}
+
+	if(!HasFailure())
+	{
+		pStorage->RemoveFile(Info.m_aFilename, IStorage::TYPE_SAVE);
+	}
+}
+
+TEST(Datafile, StreamData)
+{
+	std::unique_ptr<IStorage> pStorage = CreateLocalStorage();
+	ASSERT_NE(pStorage, nullptr) << "Error creating local storage";
+
+	CTestInfo Info;
+
+	std::vector<uint8_t> vData(100 * 1000);
+	uint32_t Value = 1;
+	for(size_t i = 0; i < vData.size(); i++)
+	{
+		Value = Value * 1103515245 + 12345;
+		vData[i] = i % 5000 < 1000 ? 0 : Value >> 24;
+	}
+
+	{
+		CDataFileWriter Writer;
+		ASSERT_TRUE(Writer.Open(pStorage.get(), Info.m_aFilename));
+
+		EXPECT_EQ(Writer.AddDataString("Abc"), 0);
+		EXPECT_EQ(Writer.AddData(vData.size(), vData.data()), 1);
+		EXPECT_EQ(Writer.AddDataString("Def"), 2);
+
+		Writer.Finish();
+	}
+
+	{
+		CDataFileReader Reader;
+		ASSERT_TRUE(Reader.Open(pStorage.get(), Info.m_aFilename, IStorage::TYPE_ALL));
+
+		for(const size_t ChunkSize : {(size_t)1, (size_t)999, (size_t)65536, vData.size(), vData.size() + 1})
+		{
+			std::vector<uint8_t> vResult;
+			EXPECT_TRUE(Reader.StreamData(1, ChunkSize, [&](const uint8_t *pChunk) { vResult.insert(vResult.end(), pChunk, pChunk + ChunkSize); }));
+			EXPECT_EQ(vResult, std::vector<uint8_t>(vData.begin(), vData.begin() + vData.size() / ChunkSize * ChunkSize));
+		}
+		EXPECT_FALSE(Reader.StreamData(-1, 1, [](const uint8_t *pChunk) { FAIL(); }));
+		EXPECT_FALSE(Reader.StreamData(3, 1, [](const uint8_t *pChunk) { FAIL(); }));
+		EXPECT_STREQ(Reader.GetDataString(2), "Def");
 
 		Reader.Close();
 	}

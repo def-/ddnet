@@ -23,6 +23,9 @@ public:
 		int m_CountryCode;
 		char m_aCountryCodeString[8];
 		IGraphics::CTextureHandle m_Texture;
+#if defined(CONF_LOW_MEMORY)
+		bool m_TriedToLoadTexture = false;
+#endif
 
 		bool operator<(const CCountryFlag &Other) const;
 	};
@@ -44,5 +47,6 @@ private:
 
 	static bool ValidateCountryCodeString(const char *pString);
 	void LoadCountryflagsIndexfile();
+	bool LoadTexture(CCountryFlag &Flag);
 };
 #endif

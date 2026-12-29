@@ -15,13 +15,19 @@ public:
 	CMapRenderer() = default;
 
 	void Clear();
-	void Load(ERenderType Type, CLayers *pLayers, IMapImages *pMapImages, const IEnvelopeEval *pEnvelopeEval, std::optional<FCallbackMapRendererInit> CallbackMapRendererInitOptional, bool TileAndQuadBuffering);
+	void Load(const CRenderLayerParams &Params, CLayers *pLayers, IMapImages *pMapImages, const IEnvelopeEval *pEnvelopeEval, std::optional<FCallbackMapRendererInit> CallbackMapRendererInitOptional, bool TileAndQuadBuffering);
 	void Render(const CRenderLayerParams &Params);
 
 private:
 	int GetLayerType(const CMapItemLayer *pLayer) const;
 
-	std::vector<std::unique_ptr<CRenderLayer>> m_vpRenderLayers;
+	class CLayer
+	{
+	public:
+		std::unique_ptr<CRenderLayer> m_pLayer;
+		std::function<bool(CRenderLayer *pLayer)> m_Load;
+	};
+	std::vector<CLayer> m_vLayers;
 };
 
 #endif

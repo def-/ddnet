@@ -3127,6 +3127,7 @@ bool CEditor::AddImage(const char *pFilename, int StorageType, void *pUser)
 	if(pImg->m_Width % 16 != 0 || pImg->m_Height % 16 != 0)
 		TextureLoadFlag = 0;
 	pImg->m_Texture = pEditor->Graphics()->LoadTextureRaw(*pImg, TextureLoadFlag, pFilename);
+	pImg->UnloadExternalData();
 	str_copy(pImg->m_aName, aBuf);
 	pImg->m_Automapper.Load(pImg->m_aName);
 	pEditor->Map()->m_vpImages.push_back(pImg);

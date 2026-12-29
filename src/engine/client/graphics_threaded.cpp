@@ -427,6 +427,9 @@ IGraphics::CTextureHandle CGraphics_Threaded::LoadTextureRaw(const CImageInfo &I
 	Cmd.m_pData = pTmpData;
 
 	AddCmd(Cmd);
+#if defined(CONF_LOW_MEMORY)
+	KickCommandBuffer();
+#endif
 
 	return TextureHandle;
 }
@@ -452,6 +455,9 @@ IGraphics::CTextureHandle CGraphics_Threaded::LoadTextureRawMove(CImageInfo &Ima
 	Image.m_pData = nullptr;
 	Image.Free();
 	AddCmd(Cmd);
+#if defined(CONF_LOW_MEMORY)
+	KickCommandBuffer();
+#endif
 
 	return TextureHandle;
 }
@@ -1850,6 +1856,9 @@ int CGraphics_Threaded::CreateBufferObject(size_t UploadDataSize, void *pUploadD
 	{
 		Cmd.m_pUploadData = pUploadData;
 		AddCmd(Cmd);
+#if defined(CONF_LOW_MEMORY)
+		KickCommandBuffer();
+#endif
 	}
 	else
 	{

@@ -90,7 +90,7 @@ int CSounds::GetSampleId(int SetId)
 		return -1;
 
 	if(pSet->m_NumSounds == 1)
-		return pSet->m_aSounds[0].m_Id;
+		return LoadedId(pSet->m_aSounds[0]);
 
 	// return random one
 	int Id;
@@ -99,7 +99,16 @@ int CSounds::GetSampleId(int SetId)
 		Id = rand() % pSet->m_NumSounds;
 	} while(Id == pSet->m_Last);
 	pSet->m_Last = Id;
-	return pSet->m_aSounds[Id].m_Id;
+	return LoadedId(pSet->m_aSounds[Id]);
+}
+
+int CSounds::LoadedId(CDataSound &DataSound)
+{
+#if defined(CONF_LOW_MEMORY)
+	if(DataSound.m_Id == -1)
+		DataSound.m_Id = Sound()->LoadWV(DataSound.m_pFilename);
+#endif
+	return DataSound.m_Id;
 }
 
 void CSounds::OnInit()
@@ -107,6 +116,14 @@ void CSounds::OnInit()
 	UpdateChannels();
 	ClearQueue();
 
+#if defined(CONF_LOW_MEMORY)
+	for(int SetId = 0; SetId < g_pData->m_NumSounds; SetId++)
+	{
+		for(int i = 0; i < g_pData->m_aSounds[SetId].m_NumSounds; i++)
+			g_pData->m_aSounds[SetId].m_aSounds[i].m_Id = -1;
+	}
+	m_WaitForSoundJob = false;
+#else
 	// load sounds
 	if(g_Config.m_ClThreadsoundloading)
 	{
@@ -120,6 +137,7 @@ void CSounds::OnInit()
 		CSoundLoading(GameClient(), true).Run();
 		m_WaitForSoundJob = false;
 	}
+#endif
 }
 
 void CSounds::OnReset()

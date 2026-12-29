@@ -1493,6 +1493,7 @@ CUi::EPopupMenuFunctionResult CEditor::PopupImage(void *pContext, CUIRect View, 
 	{
 		if(pEditor->DoButton_MenuItem(&s_ExternalButton, "Embed", 0, &Slot, BUTTONFLAG_LEFT, "Embed the image into the map file."))
 		{
+			pImg->LoadExternalData();
 			if(pImg->m_pData == nullptr)
 			{
 				pEditor->ShowFileDialogError("Embedding is not possible because the image could not be loaded.");

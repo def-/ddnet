@@ -40,6 +40,7 @@ class CSounds : public CComponent
 
 	void UpdateChannels();
 	int GetSampleId(int SetId);
+	int LoadedId(struct CDataSound &DataSound);
 
 	float m_GuiSoundVolume = -1.0f;
 	float m_GameSoundVolume = -1.0f;

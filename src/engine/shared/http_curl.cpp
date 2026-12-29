@@ -9,14 +9,24 @@
 #include <engine/shared/config.h>
 #include <engine/storage.h>
 
+#include <algorithm>
 #include <cstring>
 #include <limits>
+#include <string_view>
 
 #if !defined(CONF_FAMILY_WINDOWS)
 #include <csignal>
 #endif
 
 #include <curl/curl.h>
+
+#if defined(CONF_LOW_MEMORY)
+static std::string_view UrlServer(const char *pUrl)
+{
+	const std::string_view Url = pUrl;
+	return Url.substr(0, Url.find('/', Url.find("//") + 2));
+}
+#endif
 
 static int CurlDebug(CURL *pHandle, curl_infotype Type, char *pData, size_t DataSize, void *pUser)
 {
@@ -379,6 +389,10 @@ void CHttpCurl::RunLoop()
 		return;
 	}
 
+#if defined(CONF_LOW_MEMORY)
+	curl_multi_setopt(m_pMultiH, CURLMOPT_MAXCONNECTS, 2L);
+#endif
+
 	// print curl version
 	{
 		curl_version_info_data *pVersion = curl_version_info(CURLVERSION_NOW);
@@ -449,7 +463,27 @@ void CHttpCurl::RunLoop()
 
 		decltype(m_PendingRequests) NewRequests = {};
 		Lock.lock();
+#if defined(CONF_LOW_MEMORY)
+		for(auto It = m_PendingRequests.begin(); It != m_PendingRequests.end();)
+		{
+			const auto IsSameServer = [Server = UrlServer((*It)->m_aUrl)](const std::shared_ptr<CHttpRequestCurl> &pRequest) {
+				return UrlServer(pRequest->m_aUrl) == Server;
+			};
+			if(std::any_of(m_RunningRequests.begin(), m_RunningRequests.end(), [&](const auto &Pair) { return IsSameServer(Pair.second); }) ||
+				std::any_of(NewRequests.begin(), NewRequests.end(), IsSameServer))
+			{
+				++It;
+			}
+			else
+			{
+				NewRequests.push_back(std::move(*It));
+				It = m_PendingRequests.erase(It);
+			}
+		}
+		const bool HasPendingRequests = !m_PendingRequests.empty();
+#else
 		std::swap(m_PendingRequests, NewRequests);
+#endif
 		Lock.unlock();
 
 		while(!NewRequests.empty())
@@ -510,6 +544,11 @@ void CHttpCurl::RunLoop()
 			m_State = CHttpCurl::ERROR;
 			break;
 		}
+
+#if defined(CONF_LOW_MEMORY)
+		if(HasPendingRequests && m_RunningRequests.empty())
+			curl_multi_wakeup(m_pMultiH);
+#endif
 
 		// Only happens if m_State == ERROR, thus we already hold the lock
 		if(!NewRequests.empty())

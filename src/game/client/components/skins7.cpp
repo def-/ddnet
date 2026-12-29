@@ -25,6 +25,7 @@
 #include <game/localization.h>
 
 #include <algorithm>
+#include <utility>
 
 const char *const CSkins7::ms_apSkinPartNames[protocol7::NUM_SKINPARTS] = {"body", "marking", "decoration", "hands", "feet", "eyes"};
 const char *const CSkins7::ms_apSkinPartNamesLocalized[protocol7::NUM_SKINPARTS] = {Localizable("Body", "skins"), Localizable("Marking", "skins"), Localizable("Decoration", "skins"), Localizable("Hands", "skins"), Localizable("Feet", "skins"), Localizable("Eyes", "skins")};
@@ -42,6 +43,12 @@ int unsigned *CSkins7::ms_apColorVariables[NUM_DUMMIES][protocol7::NUM_SKINPARTS
 
 void CSkins7::CSkinPart::ApplyTo(CTeeRenderInfo::CSixup &SixupRenderInfo) const
 {
+#if defined(CONF_LOW_MEMORY)
+	if(m_pSkins)
+	{
+		std::exchange(m_pSkins, nullptr)->LoadSkinPartTextures(*this, m_Filename.c_str(), m_DirType);
+	}
+#endif
 	SixupRenderInfo.m_aOriginalTextures[m_Type] = m_OriginalTexture;
 	SixupRenderInfo.m_aColorableTextures[m_Type] = m_ColorableTexture;
 	if(m_Type == protocol7::SKINPART_BODY)
@@ -133,21 +140,6 @@ bool CSkins7::LoadSkinPart(int PartType, const char *pName, int DirType)
 		return false;
 	}
 
-	char aFilename[IO_MAX_PATH_LENGTH];
-	str_format(aFilename, sizeof(aFilename), SKINS_DIR "/%s/%s", CSkins7::ms_apSkinPartNames[PartType], pName);
-	CImageInfo Info;
-	if(!Graphics()->LoadPng(Info, aFilename, DirType))
-	{
-		log_error("skins7", "Failed to load skin part '%s/%s': failed to load PNG file", CSkins7::ms_apSkinPartNames[PartType], pName);
-		return false;
-	}
-	if(!Graphics()->IsImageFormatRgba(aFilename, Info))
-	{
-		log_error("skins7", "Failed to load skin part '%s/%s': must be RGBA format", CSkins7::ms_apSkinPartNames[PartType], pName);
-		Info.Free();
-		return false;
-	}
-
 	CSkinPart Part;
 	Part.m_Type = PartType;
 	Part.m_Flags = 0;
@@ -160,6 +152,37 @@ bool CSkins7::LoadSkinPart(int PartType, const char *pName, int DirType)
 		Part.m_Flags |= SKINFLAG_STANDARD;
 	}
 	str_copy(Part.m_aName, pName, std::min(PartNameSize + 1, sizeof(Part.m_aName)));
+#if defined(CONF_LOW_MEMORY)
+	Part.m_pSkins = this;
+	Part.m_Filename = pName;
+	Part.m_DirType = DirType;
+#else
+	if(!LoadSkinPartTextures(Part, pName, DirType))
+	{
+		return false;
+	}
+#endif
+	m_avSkinParts[PartType].emplace_back(Part);
+	return true;
+}
+
+bool CSkins7::LoadSkinPartTextures(const CSkinPart &Part, const char *pName, int DirType)
+{
+	char aFilename[IO_MAX_PATH_LENGTH];
+	str_format(aFilename, sizeof(aFilename), SKINS_DIR "/%s/%s", CSkins7::ms_apSkinPartNames[Part.m_Type], pName);
+	CImageInfo Info;
+	if(!Graphics()->LoadPng(Info, aFilename, DirType))
+	{
+		log_error("skins7", "Failed to load skin part '%s/%s': failed to load PNG file", CSkins7::ms_apSkinPartNames[Part.m_Type], pName);
+		return false;
+	}
+	if(!Graphics()->IsImageFormatRgba(aFilename, Info))
+	{
+		log_error("skins7", "Failed to load skin part '%s/%s': must be RGBA format", CSkins7::ms_apSkinPartNames[Part.m_Type], pName);
+		Info.Free();
+		return false;
+	}
+
 	Part.m_OriginalTexture = Graphics()->LoadTextureRaw(Info, 0, aFilename);
 	Part.m_BloodColor = DetermineBloodColor(Part.m_Type, Info);
 	ConvertToGrayscale(Info);
@@ -167,9 +190,8 @@ bool CSkins7::LoadSkinPart(int PartType, const char *pName, int DirType)
 
 	if(Config()->m_Debug)
 	{
-		log_trace("skins7", "Loaded skin part '%s/%s'", CSkins7::ms_apSkinPartNames[PartType], Part.m_aName);
+		log_trace("skins7", "Loaded skin part '%s/%s'", CSkins7::ms_apSkinPartNames[Part.m_Type], Part.m_aName);
 	}
-	m_avSkinParts[PartType].emplace_back(Part);
 	return true;
 }
 
@@ -423,8 +445,13 @@ void CSkins7::Refresh(TSkinLoadedCallback &&SkinLoadedCallback)
 	SkinScanData.m_SkinLoadedCallback = SkinLoadedCallback;
 	Storage()->ListDirectory(IStorage::TYPE_ALL, SKINS_DIR, SkinScan, &SkinScanData);
 
+#if defined(CONF_LOW_MEMORY)
+	Graphics()->UnloadTexture(&m_XmasHatTexture);
+	Graphics()->UnloadTexture(&m_BotTexture);
+#else
 	LoadXmasHat();
 	LoadBotDecoration();
+#endif
 	SkinLoadedCallback();
 
 	m_LastRefreshTime = time_get_nanoseconds();
@@ -475,6 +502,26 @@ void CSkins7::LoadBotDecoration()
 		m_BotTexture = Graphics()->LoadTextureRawMove(Info, 0, pFilename);
 	}
 }
+
+#if defined(CONF_LOW_MEMORY)
+IGraphics::CTextureHandle CSkins7::XmasHatTexture()
+{
+	if(!m_XmasHatTexture.IsValid())
+	{
+		LoadXmasHat();
+	}
+	return m_XmasHatTexture;
+}
+
+IGraphics::CTextureHandle CSkins7::BotDecorationTexture()
+{
+	if(!m_BotTexture.IsValid())
+	{
+		LoadBotDecoration();
+	}
+	return m_BotTexture;
+}
+#endif
 
 void CSkins7::AddSkinFromConfigVariables(const char *pName, int Dummy)
 {

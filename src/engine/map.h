@@ -6,6 +6,8 @@
 #include <base/hash.h>
 #include <base/types.h>
 
+#include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -26,6 +28,7 @@ public:
 	virtual int GetDataSize(int Index) const = 0;
 	virtual void *GetData(int Index) = 0;
 	virtual void *GetDataSwapped(int Index) = 0;
+	virtual bool StreamData(int Index, size_t ChunkSize, const std::function<void(const uint8_t *pChunk)> &Callback) = 0;
 	virtual const char *GetDataString(int Index) = 0;
 	virtual std::optional<std::vector<const char *>> GetDataStringArray(int Index) = 0;
 	virtual void UnloadData(int Index) = 0;

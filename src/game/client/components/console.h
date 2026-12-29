@@ -36,9 +36,14 @@ class CGameConsole : public CComponent
 			size_t m_Length;
 			char m_aText[1];
 		};
-		CStaticRingBuffer<CBacklogEntry, 1024 * 1024, CRingBufferBase::FLAG_RECYCLE> m_Backlog;
+#if defined(CONF_LOW_MEMORY)
+		static constexpr int BACKLOG_SIZE = 64 * 1024;
+#else
+		static constexpr int BACKLOG_SIZE = 1024 * 1024;
+#endif
+		CStaticRingBuffer<CBacklogEntry, BACKLOG_SIZE, CRingBufferBase::FLAG_RECYCLE> m_Backlog;
 		CLock m_BacklogPendingLock;
-		CStaticRingBuffer<CBacklogEntry, 1024 * 1024, CRingBufferBase::FLAG_RECYCLE> m_BacklogPending GUARDED_BY(m_BacklogPendingLock);
+		CStaticRingBuffer<CBacklogEntry, BACKLOG_SIZE, CRingBufferBase::FLAG_RECYCLE> m_BacklogPending GUARDED_BY(m_BacklogPendingLock);
 		CStaticRingBuffer<char, 64 * 1024, CRingBufferBase::FLAG_RECYCLE> m_History;
 		char *m_pHistoryEntry;
 

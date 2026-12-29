@@ -50,6 +50,12 @@ private:
 #define MACRO_ALLOC_GET_SIZE(POOLTYPE) (sizeof(POOLTYPE))
 #endif
 
+#if defined(CONF_LOW_MEMORY)
+#define MACRO_ALLOC_POOL_ID_IMPL(POOLTYPE, PoolSize) \
+	void *POOLTYPE::operator new(size_t Size, int Id) { return calloc(1, Size); } \
+	void POOLTYPE::operator delete(void *pObj, int Id) { free(pObj); } \
+	void POOLTYPE::operator delete(void *pObj) { free(pObj); } /* NOLINT(misc-new-delete-overloads) */
+#else
 #define MACRO_ALLOC_POOL_ID_IMPL(POOLTYPE, PoolSize) \
 	static char gs_PoolData##POOLTYPE[PoolSize][MACRO_ALLOC_GET_SIZE(POOLTYPE)] = {{0}}; \
 	static int gs_PoolUsed##POOLTYPE[PoolSize] = {0}; \
@@ -79,5 +85,6 @@ private:
 		mem_zero(gs_PoolData##POOLTYPE[Id], sizeof(gs_PoolData##POOLTYPE[Id])); \
 		ASAN_POISON_MEMORY_REGION(gs_PoolData##POOLTYPE[Id], sizeof(gs_PoolData##POOLTYPE[Id])); \
 	}
+#endif
 
 #endif

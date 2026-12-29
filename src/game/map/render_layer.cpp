@@ -14,6 +14,7 @@
 #include <game/localization.h>
 #include <game/mapitems.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 
@@ -172,7 +173,11 @@ bool CRenderLayerTile::CTileLayerVisuals::Init(unsigned int Width, unsigned int 
 		if(Width >= std::numeric_limits<std::ptrdiff_t>::max() || Height >= std::numeric_limits<std::ptrdiff_t>::max())
 			return false;
 
+#if defined(CONF_LOW_MEMORY)
+	m_vRowStarts.reserve((size_t)Height + 1);
+#else
 	m_vTilesOfLayer.resize((size_t)Height * (size_t)Width);
+#endif
 
 	m_vBorderTop.resize(Width);
 	m_vBorderBottom.resize(Width);
@@ -340,12 +345,21 @@ void CRenderLayerTile::RenderTileLayer(const ColorRGBA &Color, const CRenderLaye
 			vDraws.reserve(Y1 - Y0);
 			for(size_t y = Y0; y < Y1; ++y)
 			{
+#if defined(CONF_LOW_MEMORY)
+				const auto Begin = Visuals.m_vTileColumns.begin();
+				const auto RowEnd = Begin + Visuals.m_vRowStarts[y + 1];
+				const auto Start = std::lower_bound(Begin + Visuals.m_vRowStarts[y], RowEnd, X0);
+				const auto End = std::lower_bound(Start, RowEnd, X1);
+				if(Start != End)
+					vDraws.push_back({(unsigned int)(Start - Begin) * 6, (unsigned int)(End - Start) * 6, (float)y});
+#else
 				const auto &Start = Visuals.m_vTilesOfLayer[y * Visuals.m_Width + X0];
 				const auto &End = Visuals.m_vTilesOfLayer[y * Visuals.m_Width + X1 - 1];
 				dbg_assert(End.FirstIndex() >= Start.FirstIndex(), "Tile offsets are not monotone.");
 				const unsigned int IndexCount = End.FirstIndex() - Start.FirstIndex() + (End.DoDraw() ? 6 : 0);
 				if(IndexCount > 0)
 					vDraws.push_back({Start.FirstIndex(), IndexCount, (float)y});
+#endif
 			}
 			if(!vDraws.empty())
 				Graphics()->RenderTileLayer(Visuals.m_BufferContainerIndex, Color, vDraws.data(), vDraws.size());
@@ -661,6 +675,9 @@ void CRenderLayerTile::UploadTileData(std::optional<CTileLayerVisuals> &VisualsO
 	int y = 0;
 	for(y = 0; y < m_pLayerTilemap->m_Height; ++y)
 	{
+#if defined(CONF_LOW_MEMORY)
+		Visuals.m_vRowStarts.push_back(vTileVertices.size());
+#endif
 		for(x = 0; x < m_pLayerTilemap->m_Width; ++x)
 		{
 			unsigned char Index = 0;
@@ -668,11 +685,13 @@ void CRenderLayerTile::UploadTileData(std::optional<CTileLayerVisuals> &VisualsO
 			int AngleRotate = -1;
 			GetTileData(&Index, &Flags, &AngleRotate, x, y, CurOverlay);
 
+#if !defined(CONF_LOW_MEMORY)
 			auto &Visual = Visuals.m_vTilesOfLayer[y * m_pLayerTilemap->m_Width + x];
 			Visual.SetIndexBufferByteOffset((offset_ptr32)vTileVertices.size());
+			Visual.Draw(Index != 0);
+#endif
 			if(Index != 0)
 			{
-				Visual.Draw(true);
 				STileVertex Vertex{(uint16_t)x, 0, 0};
 				if(DoTextureCoords)
 				{
@@ -742,6 +761,13 @@ void CRenderLayerTile::UploadTileData(std::optional<CTileLayerVisuals> &VisualsO
 			}
 		}
 	}
+
+#if defined(CONF_LOW_MEMORY)
+	Visuals.m_vRowStarts.push_back(vTileVertices.size());
+	Visuals.m_vTileColumns.reserve(vTileVertices.size());
+	for(const STileVertex &Vertex : vTileVertices)
+		Visuals.m_vTileColumns.push_back(Vertex.m_X);
+#endif
 
 	// shrink clip region
 	// we only apply the clip once for the first overlay type (tile visuals). Physic layers can have multiple layers for text, e.g. speedup force

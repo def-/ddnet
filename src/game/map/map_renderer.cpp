@@ -11,12 +11,12 @@ const int LAYER_DEFAULT_TILESET = -1;
 
 void CMapRenderer::Clear()
 {
-	for(auto &pLayer : m_vpRenderLayers)
-		pLayer->Unload();
-	m_vpRenderLayers.clear();
+	for(auto &Layer : m_vLayers)
+		Layer.m_pLayer->Unload();
+	m_vLayers.clear();
 }
 
-void CMapRenderer::Load(ERenderType Type, CLayers *pLayers, IMapImages *pMapImages, const IEnvelopeEval *pEnvelopeEval, std::optional<FCallbackMapRendererInit> CallbackMapRendererInitOptional, bool TileAndQuadBuffering)
+void CMapRenderer::Load(const CRenderLayerParams &Params, CLayers *pLayers, IMapImages *pMapImages, const IEnvelopeEval *pEnvelopeEval, std::optional<FCallbackMapRendererInit> CallbackMapRendererInitOptional, bool TileAndQuadBuffering)
 {
 	Clear();
 
@@ -51,19 +51,19 @@ void CMapRenderer::Load(ERenderType Type, CLayers *pLayers, IMapImages *pMapImag
 			int LayerType = GetLayerType(pLayer);
 			PassedGameLayer |= LayerType == LAYER_GAME;
 
-			if(Type == ERenderType::RENDERTYPE_BACKGROUND_FORCE || Type == ERenderType::RENDERTYPE_BACKGROUND)
+			if(Params.m_RenderType == ERenderType::RENDERTYPE_BACKGROUND_FORCE || Params.m_RenderType == ERenderType::RENDERTYPE_BACKGROUND)
 			{
 				if(PassedGameLayer)
 					return;
 			}
-			else if(Type == ERenderType::RENDERTYPE_FOREGROUND)
+			else if(Params.m_RenderType == ERenderType::RENDERTYPE_FOREGROUND)
 			{
 				if(!PassedGameLayer)
 					continue;
 			}
 
 			if(pRenderLayerGroup)
-				m_vpRenderLayers.push_back(std::move(pRenderLayerGroup));
+				m_vLayers.push_back({std::move(pRenderLayerGroup), nullptr});
 
 			std::unique_ptr<CRenderLayer> pRenderLayer;
 
@@ -140,16 +140,25 @@ void CMapRenderer::Load(ERenderType Type, CLayers *pLayers, IMapImages *pMapImag
 			// just ignore invalid layers from rendering
 			if(pRenderLayer)
 			{
-				pRenderLayer->OnInit(Graphics(), TextRender(), RenderMap(), pEnvelopeManager, pLayers->Map(), pMapImages, CallbackLayerInitOptional, TileAndQuadBuffering);
-				if(pRenderLayer->IsValid())
+				auto LoadLayer = [=, this, pMap = pLayers->Map()](CRenderLayer *pNewLayer, std::optional<FCallbackLayerInit> InitCallback) mutable {
+					pNewLayer->OnInit(Graphics(), TextRender(), RenderMap(), pEnvelopeManager, pMap, pMapImages, InitCallback, TileAndQuadBuffering);
+					if(!pNewLayer->IsValid())
+					{
+						log_debug("map_renderer", "Group %d Layer %d is invalid and gets ignored", GroupId, LayerId);
+						return false;
+					}
+					pNewLayer->Init();
+					return true;
+				};
+#if defined(CONF_LOW_MEMORY)
+				if(!pRenderLayer->DoRender(Params))
 				{
-					pRenderLayer->Init();
-					m_vpRenderLayers.push_back(std::move(pRenderLayer));
+					m_vLayers.push_back({std::move(pRenderLayer), [LoadLayer](CRenderLayer *pNewLayer) mutable { return LoadLayer(pNewLayer, std::nullopt); }});
+					continue;
 				}
-				else
-				{
-					log_debug("map_renderer", "Group %d Layer %d is invalid and gets ignored", GroupId, LayerId);
-				}
+#endif
+				if(LoadLayer(pRenderLayer.get(), CallbackLayerInitOptional))
+					m_vLayers.push_back({std::move(pRenderLayer), nullptr});
 			}
 		}
 	}
@@ -160,16 +169,23 @@ void CMapRenderer::Render(const CRenderLayerParams &Params)
 	CScreenRect ScreenRect = Graphics()->GetScreen();
 
 	bool DoRenderGroup = true;
-	for(auto &pRenderLayer : m_vpRenderLayers)
+	for(auto It = m_vLayers.begin(); It != m_vLayers.end();)
 	{
+		CRenderLayer *pRenderLayer = It->m_pLayer.get();
 		if(pRenderLayer->IsGroup())
 			DoRenderGroup = pRenderLayer->DoRender(Params);
 
-		if(!DoRenderGroup)
-			continue;
-
-		if(pRenderLayer->DoRender(Params))
+		if(DoRenderGroup && pRenderLayer->DoRender(Params))
+		{
+			if(It->m_Load && !It->m_Load(pRenderLayer))
+			{
+				It = m_vLayers.erase(It);
+				continue;
+			}
+			It->m_Load = nullptr;
 			pRenderLayer->Render(Params);
+		}
+		++It;
 	}
 
 	// Reset clip from last group

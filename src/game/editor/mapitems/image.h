@@ -16,6 +16,8 @@ public:
 	void OnAttach(CEditorMap *pMap) override;
 
 	void AnalyseTileFlags();
+	void LoadExternalData();
+	void UnloadExternalData();
 	void Free();
 
 	CEditorImage &operator=(CImageInfo &&Other);
@@ -23,7 +25,7 @@ public:
 	IGraphics::CTextureHandle m_Texture;
 	int m_External = 0;
 	char m_aName[IO_MAX_PATH_LENGTH] = "";
-	unsigned char m_aTileFlags[256];
+	unsigned char m_aTileFlags[256] = {};
 
 	CAutomapper m_Automapper;
 };

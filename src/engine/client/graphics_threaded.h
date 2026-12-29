@@ -13,8 +13,13 @@
 #include <string>
 #include <vector>
 
+#if defined(CONF_LOW_MEMORY)
+constexpr int CMD_BUFFER_DATA_BUFFER_SIZE = 1024 * 512;
+constexpr int CMD_BUFFER_CMD_BUFFER_SIZE = 1024 * 64;
+#else
 constexpr int CMD_BUFFER_DATA_BUFFER_SIZE = 1024 * 1024 * 2;
 constexpr int CMD_BUFFER_CMD_BUFFER_SIZE = 1024 * 256;
+#endif
 
 namespace TextureFlag
 {
@@ -102,7 +107,11 @@ public:
 	enum
 	{
 		MAX_TEXTURES = 1024 * 8,
+#if defined(CONF_LOW_MEMORY)
+		MAX_VERTICES = 8 * 1024,
+#else
 		MAX_VERTICES = 32 * 1024,
+#endif
 	};
 
 	enum

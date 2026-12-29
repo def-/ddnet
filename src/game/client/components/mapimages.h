@@ -10,6 +10,8 @@
 #include <game/map/render_interfaces.h>
 #include <game/mapitems.h>
 
+#include <optional>
+
 enum EMapImageModType
 {
 	MAP_IMAGE_MOD_TYPE_DDNET = 0,
@@ -39,7 +41,10 @@ class CMapImages : public CComponent, public IMapImages
 	friend class CMenuBackground;
 
 	IGraphics::CTextureHandle m_aTextures[MAX_MAPIMAGES];
+	std::optional<int> m_aLoadFlags[MAX_MAPIMAGES];
 	int m_Count;
+	class IMap *m_pMap = nullptr;
+	bool m_ShownWarning = false;
 
 	char m_aEntitiesPath[IO_MAX_PATH_LENGTH];
 
@@ -47,7 +52,7 @@ public:
 	CMapImages();
 	int Sizeof() const override { return sizeof(*this); }
 
-	IGraphics::CTextureHandle Get(int Index) const override { return m_aTextures[Index]; }
+	IGraphics::CTextureHandle Get(int Index) override;
 	int Num() const override { return m_Count; }
 
 	void OnMapLoadImpl(class CLayers *pLayers, class IMap *pMap);
@@ -71,6 +76,11 @@ public:
 	void ChangeEntitiesPath(const char *pPath);
 
 private:
+	bool LoadImage(int Index, int LoadFlags);
+#if defined(CONF_LOW_MEMORY)
+	bool LoadSmallImage(const CMapItemImage_v2 &Item, CImageInfo &Image);
+#endif
+
 	bool m_aEntitiesIsLoaded[MAP_IMAGE_MOD_TYPE_COUNT * 2];
 	bool m_SpeedupArrowIsLoaded;
 	bool m_TuneColorsIsLoaded;

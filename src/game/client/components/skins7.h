@@ -40,9 +40,14 @@ public:
 		int m_Type;
 		int m_Flags;
 		char m_aName[24];
-		IGraphics::CTextureHandle m_OriginalTexture;
-		IGraphics::CTextureHandle m_ColorableTexture;
-		ColorRGBA m_BloodColor;
+#if defined(CONF_LOW_MEMORY)
+		mutable CSkins7 *m_pSkins = nullptr;
+		std::string m_Filename;
+		int m_DirType;
+#endif
+		mutable IGraphics::CTextureHandle m_OriginalTexture;
+		mutable IGraphics::CTextureHandle m_ColorableTexture;
+		mutable ColorRGBA m_BloodColor;
 
 		void ApplyTo(CTeeRenderInfo::CSixup &SixupRenderInfo) const;
 
@@ -94,8 +99,13 @@ public:
 	bool SaveSkinfile(const char *pName, int Dummy);
 	bool RemoveSkin(const CSkin *pSkin);
 
+#if defined(CONF_LOW_MEMORY)
+	IGraphics::CTextureHandle XmasHatTexture();
+	IGraphics::CTextureHandle BotDecorationTexture();
+#else
 	IGraphics::CTextureHandle XmasHatTexture() const { return m_XmasHatTexture; }
 	IGraphics::CTextureHandle BotDecorationTexture() const { return m_BotTexture; }
+#endif
 
 	static bool IsSpecialSkin(const char *pName);
 
@@ -111,6 +121,7 @@ private:
 
 	static int SkinPartScan(const char *pName, int IsDir, int DirType, void *pUser);
 	bool LoadSkinPart(int PartType, const char *pName, int DirType);
+	bool LoadSkinPartTextures(const CSkinPart &Part, const char *pName, int DirType);
 	static int SkinScan(const char *pName, int IsDir, int DirType, void *pUser);
 	bool LoadSkin(const char *pName, int DirType);
 

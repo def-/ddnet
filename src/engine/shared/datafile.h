@@ -51,6 +51,7 @@ public:
 	int GetDataSize(int Index) const;
 	void *GetData(int Index);
 	void *GetDataSwapped(int Index); // makes sure that the data is 32bit LE ints when saved
+	bool StreamData(int Index, size_t ChunkSize, const std::function<void(const uint8_t *pChunk)> &Callback);
 	const char *GetDataString(int Index);
 	/**
 	 * Returns the strings that the data at the given index consists of. The data must consist

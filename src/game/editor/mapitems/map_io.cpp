@@ -531,6 +531,7 @@ bool CEditorMap::Load(const char *pFilename, int StorageType, const FErrorHandle
 						TextureLoadFlag = 0;
 					pImg->m_External = 1;
 					pImg->m_Texture = m_pEditor->Graphics()->LoadTextureRaw(*pImg, TextureLoadFlag, aBuf);
+					pImg->UnloadExternalData();
 				}
 				else
 				{
@@ -1095,7 +1096,14 @@ bool CEditorMap::Append(const char *pFilename, int StorageType, bool IgnoreHisto
 		if(IsDuplicate)
 		{
 			// Check for image data
+			if((*MatchInCurrentMap)->m_External != pNewImage->m_External)
+			{
+				(*MatchInCurrentMap)->LoadExternalData();
+				pNewImage->LoadExternalData();
+			}
 			const bool ImageDataEquals = (*MatchInCurrentMap)->DataEquals(*pNewImage);
+			(*MatchInCurrentMap)->UnloadExternalData();
+			pNewImage->UnloadExternalData();
 
 			if(ImageDataEquals)
 			{

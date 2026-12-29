@@ -313,6 +313,57 @@ public:
 		return m_ppDataPtrs[Index];
 	}
 
+	bool StreamData(int Index, size_t ChunkSize, const std::function<void(const uint8_t *pChunk)> &Callback) const
+	{
+		if(Index < 0 || Index >= m_Header.m_NumRawData || io_seek(m_File, m_DataStartOffset + m_Info.m_pDataOffsets[Index], EIoSeekOrigin::START) != 0)
+		{
+			return false;
+		}
+
+		std::vector<uint8_t> vChunk(ChunkSize);
+		size_t RemainingSize = GetFileDataSize(Index);
+		if(m_Info.m_pDataSizes == nullptr)
+		{
+			for(; RemainingSize >= ChunkSize; RemainingSize -= ChunkSize)
+			{
+				if(io_read(m_File, vChunk.data(), ChunkSize) != ChunkSize)
+				{
+					return false;
+				}
+				Callback(vChunk.data());
+			}
+			return true;
+		}
+
+		std::vector<uint8_t> vInput(32 * 1024);
+		z_stream Stream = {};
+		if(inflateInit(&Stream) != Z_OK)
+		{
+			return false;
+		}
+		Stream.next_out = vChunk.data();
+		Stream.avail_out = ChunkSize;
+		int Result = Z_OK;
+		while(Result == Z_OK)
+		{
+			if(Stream.avail_in == 0)
+			{
+				Stream.next_in = vInput.data();
+				Stream.avail_in = io_read(m_File, vInput.data(), std::min(RemainingSize, vInput.size()));
+				RemainingSize -= Stream.avail_in;
+			}
+			Result = inflate(&Stream, Z_NO_FLUSH);
+			if(Stream.avail_out == 0)
+			{
+				Callback(vChunk.data());
+				Stream.next_out = vChunk.data();
+				Stream.avail_out = ChunkSize;
+			}
+		}
+		inflateEnd(&Stream);
+		return Result == Z_STREAM_END;
+	}
+
 	void AddDataProcessor(int Index, FDataProcessor DataProcessor) // NOLINT(readability-make-member-function-const)
 	{
 		dbg_assert(Index >= 0 && Index < m_Header.m_NumRawData, "Index invalid: %d", Index);
@@ -791,6 +842,13 @@ void *CDataFileReader::GetDataSwapped(int Index)
 	dbg_assert(m_pDataFile != nullptr, "File not open");
 
 	return m_pDataFile->GetData(Index, true);
+}
+
+bool CDataFileReader::StreamData(int Index, size_t ChunkSize, const std::function<void(const uint8_t *pChunk)> &Callback)
+{
+	dbg_assert(m_pDataFile != nullptr, "File not open");
+
+	return m_pDataFile->StreamData(Index, ChunkSize, Callback);
 }
 
 const char *CDataFileReader::GetDataString(int Index)

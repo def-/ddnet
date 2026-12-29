@@ -35,6 +35,11 @@ void *CMap::GetDataSwapped(int Index)
 	return m_DataFile.GetDataSwapped(Index);
 }
 
+bool CMap::StreamData(int Index, size_t ChunkSize, const std::function<void(const uint8_t *pChunk)> &Callback)
+{
+	return m_DataFile.StreamData(Index, ChunkSize, Callback);
+}
+
 const char *CMap::GetDataString(int Index)
 {
 	return m_DataFile.GetDataString(Index);

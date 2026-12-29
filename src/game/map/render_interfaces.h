@@ -30,7 +30,7 @@ class IMapImages
 {
 public:
 	virtual ~IMapImages() = default;
-	virtual IGraphics::CTextureHandle Get(int Index) const = 0;
+	virtual IGraphics::CTextureHandle Get(int Index) = 0;
 	virtual int Num() const = 0;
 	// DDRace
 	virtual IGraphics::CTextureHandle GetEntities(EMapImageEntityLayerType EntityLayerType) = 0;

@@ -135,7 +135,11 @@ protected:
 	private:
 		enum
 		{
+#if defined(CONF_LOW_MEMORY)
+			MAX_BANS = 128,
+#else
 			MAX_BANS = 2048,
+#endif
 		};
 
 		CBan<CDataType> *m_aapHashList[HashCount][256];

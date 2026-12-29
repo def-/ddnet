@@ -52,7 +52,11 @@ CSkins::CSkinContainer::CSkinContainer(CSkins *pSkins, const char *pName, EType 
 	str_copy(m_aName, pName);
 	m_Vanilla = IsVanillaSkin(m_aName);
 	m_Special = IsSpecialSkin(m_aName);
+#if defined(CONF_LOW_MEMORY)
+	m_AlwaysLoaded = m_Vanilla && (m_Special || str_comp(m_aName, "default") == 0);
+#else
 	m_AlwaysLoaded = m_Vanilla; // Vanilla skins are loaded immediately and not unloaded
+#endif
 }
 
 CSkins::CSkinContainer::~CSkinContainer()

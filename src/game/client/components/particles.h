@@ -91,7 +91,11 @@ private:
 
 	enum
 	{
+#if defined(CONF_LOW_MEMORY)
+		MAX_PARTICLES = 1024 * 2,
+#else
 		MAX_PARTICLES = 1024 * 8,
+#endif
 	};
 
 	CParticle m_aParticles[MAX_PARTICLES];

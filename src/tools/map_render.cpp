@@ -209,7 +209,7 @@ namespace MapRenderer
 			}
 		}
 
-		IGraphics::CTextureHandle Get(int Index) const override
+		IGraphics::CTextureHandle Get(int Index) override
 		{
 			if(Index >= 0 && Index < m_Count)
 				return m_aTextures[Index];
@@ -472,7 +472,6 @@ int main(int argc, const char **argv)
 	MapRenderer.OnInit(&Graphics, nullptr, &RenderMap);
 
 	CMapRenderEnvelopeEval EnvelopeEval(pMap.get(), TimeOffsetMillis);
-	MapRenderer.Load(RENDERTYPE_FULL_DESIGN, &Layers, &MapImages, &EnvelopeEval, std::nullopt, false);
 
 	// Override the forced viewport from AdjustViewport (which clamps aspect ratio)
 	Graphics.SetScreenSize(OutputWidth, OutputHeight);
@@ -512,6 +511,7 @@ int main(int argc, const char **argv)
 	Graphics.MapScreen(CScreenRect(0, 0, OutputWidth, OutputHeight));
 	Graphics.Clear(0, 0, 0);
 
+	MapRenderer.Load(RenderParams, &Layers, &MapImages, &EnvelopeEval, std::nullopt, false);
 	MapRenderer.Render(RenderParams);
 
 	// Read framebuffer pixels and save directly

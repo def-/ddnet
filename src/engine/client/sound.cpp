@@ -483,7 +483,11 @@ bool CSound::DecodeOpus(CSample &Sample, const void *pData, unsigned DataSize, c
 			return false;
 		}
 
+#if defined(CONF_LOW_MEMORY)
+		const int NumSamples = std::min<int64_t>(op_pcm_total(pOpusFile, -1), g_Config.m_SndMaxLength * 48000); // per channel!
+#else
 		const int NumSamples = op_pcm_total(pOpusFile, -1); // per channel!
+#endif
 		if(NumSamples < 0)
 		{
 			op_free(pOpusFile);

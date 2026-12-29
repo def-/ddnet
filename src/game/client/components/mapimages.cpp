@@ -35,7 +35,9 @@ CMapImages::CMapImages()
 void CMapImages::OnInit()
 {
 	m_TextureScale = g_Config.m_ClTextEntitiesSize;
+#if !defined(CONF_LOW_MEMORY)
 	InitOverlayTextures();
+#endif
 
 	if(str_comp(g_Config.m_ClAssetsEntities, "default") == 0)
 		str_copy(m_aEntitiesPath, "editor/entities_clear");
@@ -53,12 +55,15 @@ void CMapImages::Unload()
 	for(int i = 0; i < m_Count; i++)
 	{
 		Graphics()->UnloadTexture(&m_aTextures[i]);
+		m_aLoadFlags[i] = std::nullopt;
 	}
 }
 
 void CMapImages::OnMapLoadImpl(class CLayers *pLayers, IMap *pMap)
 {
 	Unload();
+	m_pMap = pMap;
+	m_ShownWarning = false;
 
 	int Start;
 	pMap->GetType(MAPITEMTYPE_IMAGE, &Start, &m_Count);
@@ -101,7 +106,6 @@ void CMapImages::OnMapLoadImpl(class CLayers *pLayers, IMap *pMap)
 	}
 
 	// load new textures
-	bool ShowWarning = false;
 	for(int i = 0; i < m_Count; i++)
 	{
 		if(aTextureUsedByTileOrQuadLayerFlag[i] == 0)
@@ -110,81 +114,134 @@ void CMapImages::OnMapLoadImpl(class CLayers *pLayers, IMap *pMap)
 			continue;
 		}
 
-		const int LoadFlag = (((aTextureUsedByTileOrQuadLayerFlag[i] & 1) != 0) ? Graphics()->TextureLoadFlags() : 0) | (((aTextureUsedByTileOrQuadLayerFlag[i] & 2) != 0) ? 0 : (Graphics()->HasTextureArraysSupport() ? IGraphics::TEXLOAD_NO_2D_TEXTURE : 0));
-		const CMapItemImage_v2 *pImg = static_cast<const CMapItemImage_v2 *>(pMap->GetItem(Start + i));
+		m_aLoadFlags[i] = (((aTextureUsedByTileOrQuadLayerFlag[i] & 1) != 0) ? Graphics()->TextureLoadFlags() : 0) | (((aTextureUsedByTileOrQuadLayerFlag[i] & 2) != 0) ? 0 : (Graphics()->HasTextureArraysSupport() ? IGraphics::TEXLOAD_NO_2D_TEXTURE : 0));
+#if !defined(CONF_LOW_MEMORY)
+		Get(i);
+#endif
+	}
+}
 
-		const char *pName = pMap->GetDataString(pImg->m_ImageName);
-		if(pName == nullptr || pName[0] == '\0')
+IGraphics::CTextureHandle CMapImages::Get(int Index)
+{
+	if(m_aLoadFlags[Index].has_value())
+	{
+		if(!LoadImage(Index, m_aLoadFlags[Index].value()) && !m_ShownWarning)
 		{
-			if(pImg->m_External)
-			{
-				log_error("mapimages", "Failed to load map image %d: failed to load name.", i);
-				ShowWarning = true;
-				continue;
-			}
-			pName = "(error)";
+			Client()->AddWarning(SWarning(Localize("Some map images could not be loaded. Check the local console for details.")));
+			m_ShownWarning = true;
 		}
+		m_aLoadFlags[Index] = std::nullopt;
+	}
+	return m_aTextures[Index];
+}
 
-		if(pImg->m_Version > 1 && pImg->m_MustBe1 != 1)
+#if defined(CONF_LOW_MEMORY)
+bool CMapImages::LoadSmallImage(const CMapItemImage_v2 &Item, CImageInfo &Image)
+{
+	constexpr size_t MaxSize = 1024;
+	const size_t Width = Item.m_Width;
+	const size_t Height = Item.m_Height;
+	const size_t PixelSize = CImageInfo::PixelSize(CImageInfo::FORMAT_RGBA);
+	if(m_pMap->GetDataSize(Item.m_ImageData) / PixelSize / Height < Width)
+		return false;
+
+	Image.m_Width = std::min(Width, MaxSize);
+	Image.m_Height = std::min(Height, MaxSize);
+	Image.m_Format = CImageInfo::FORMAT_RGBA;
+	Image.Allocate();
+	size_t Row = 0;
+	size_t NewRow = 0;
+	const bool Success = m_pMap->StreamData(Item.m_ImageData, Width * PixelSize, [&](const uint8_t *pRow) {
+		if(NewRow < Image.m_Height && Row == NewRow * Height / Image.m_Height)
 		{
-			log_error("mapimages", "Failed to load map image %d '%s': invalid map image type.", i, pName);
-			ShowWarning = true;
-			continue;
+			uint8_t *pNewRow = &Image.m_pData[NewRow * Image.m_Width * PixelSize];
+			for(size_t x = 0; x < Image.m_Width; x++)
+				mem_copy(&pNewRow[x * PixelSize], &pRow[x * Width / Image.m_Width * PixelSize], PixelSize);
+			NewRow++;
 		}
+		Row++;
+	});
+	return Success && NewRow == Image.m_Height;
+}
+#endif
 
+bool CMapImages::LoadImage(int Index, int LoadFlags)
+{
+	int Start;
+	int Num;
+	m_pMap->GetType(MAPITEMTYPE_IMAGE, &Start, &Num);
+	const CMapItemImage_v2 *pImg = static_cast<const CMapItemImage_v2 *>(m_pMap->GetItem(Start + Index));
+
+	const char *pName = m_pMap->GetDataString(pImg->m_ImageName);
+	if(pName == nullptr || pName[0] == '\0')
+	{
 		if(pImg->m_External)
 		{
-			char aPath[IO_MAX_PATH_LENGTH];
-			bool Translated = false;
-			if(Client()->IsSixup())
-			{
-				Translated =
-					!str_comp(pName, "grass_doodads") ||
-					!str_comp(pName, "grass_main") ||
-					!str_comp(pName, "winter_main") ||
-					!str_comp(pName, "generic_shadows") ||
-					!str_comp(pName, "generic_unhookable") ||
-					!str_comp(pName, "easter");
-			}
-			str_format(aPath, sizeof(aPath), "mapres/%s%s.png", pName, Translated ? "_0.7" : "");
-			m_aTextures[i] = Graphics()->LoadTexture(aPath, IStorage::TYPE_ALL, LoadFlag);
+			log_error("mapimages", "Failed to load map image %d: failed to load name.", Index);
+			return false;
 		}
+		pName = "(error)";
+	}
+
+	if(pImg->m_Version > 1 && pImg->m_MustBe1 != 1)
+	{
+		log_error("mapimages", "Failed to load map image %d '%s': invalid map image type.", Index, pName);
+		return false;
+	}
+
+	if(pImg->m_External)
+	{
+		char aPath[IO_MAX_PATH_LENGTH];
+		bool Translated = false;
+		if(Client()->IsSixup())
+		{
+			Translated =
+				!str_comp(pName, "grass_doodads") ||
+				!str_comp(pName, "grass_main") ||
+				!str_comp(pName, "winter_main") ||
+				!str_comp(pName, "generic_shadows") ||
+				!str_comp(pName, "generic_unhookable") ||
+				!str_comp(pName, "easter");
+		}
+		str_format(aPath, sizeof(aPath), "mapres/%s%s.png", pName, Translated ? "_0.7" : "");
+		m_aTextures[Index] = Graphics()->LoadTexture(aPath, IStorage::TYPE_ALL, LoadFlags);
+	}
+	else
+	{
+		if(pImg->m_Width <= 0 || pImg->m_Height <= 0)
+		{
+			log_error("mapimages", "Failed to load map image %d '%s': invalid image dimensions.", Index, pName);
+			return false;
+		}
+
+		char aTexName[IO_MAX_PATH_LENGTH];
+		str_format(aTexName, sizeof(aTexName), "embedded: %s", pName);
+		CImageInfo ImageInfo;
+#if defined(CONF_LOW_MEMORY)
+		if(LoadSmallImage(*pImg, ImageInfo))
+		{
+			m_aTextures[Index] = Graphics()->LoadTextureRawMove(ImageInfo, LoadFlags, aTexName);
+		}
+#else
+		ImageInfo.m_Width = pImg->m_Width;
+		ImageInfo.m_Height = pImg->m_Height;
+		ImageInfo.m_Format = CImageInfo::FORMAT_RGBA;
+		ImageInfo.m_pData = static_cast<uint8_t *>(m_pMap->GetData(pImg->m_ImageData));
+		if(ImageInfo.m_pData && (size_t)m_pMap->GetDataSize(pImg->m_ImageData) >= ImageInfo.DataSize())
+		{
+			m_aTextures[Index] = Graphics()->LoadTextureRaw(ImageInfo, LoadFlags, aTexName);
+			m_pMap->UnloadData(pImg->m_ImageData);
+		}
+#endif
 		else
 		{
-			if(pImg->m_Width <= 0 || pImg->m_Height <= 0)
-			{
-				log_error("mapimages", "Failed to load map image %d '%s': invalid image dimensions.", i, pName);
-				ShowWarning = true;
-				continue;
-			}
-
-			CImageInfo ImageInfo;
-			ImageInfo.m_Width = pImg->m_Width;
-			ImageInfo.m_Height = pImg->m_Height;
-			ImageInfo.m_Format = CImageInfo::FORMAT_RGBA;
-			ImageInfo.m_pData = static_cast<uint8_t *>(pMap->GetData(pImg->m_ImageData));
-			if(ImageInfo.m_pData && (size_t)pMap->GetDataSize(pImg->m_ImageData) >= ImageInfo.DataSize())
-			{
-				char aTexName[IO_MAX_PATH_LENGTH];
-				str_format(aTexName, sizeof(aTexName), "embedded: %s", pName);
-				m_aTextures[i] = Graphics()->LoadTextureRaw(ImageInfo, LoadFlag, aTexName);
-				pMap->UnloadData(pImg->m_ImageData);
-			}
-			else
-			{
-				pMap->UnloadData(pImg->m_ImageData);
-				log_error("mapimages", "Failed to load map image %d: failed to load data.", i);
-				ShowWarning = true;
-				continue;
-			}
+			m_pMap->UnloadData(pImg->m_ImageData);
+			log_error("mapimages", "Failed to load map image %d: failed to load data.", Index);
+			return false;
 		}
-		pMap->UnloadData(pImg->m_ImageName);
-		ShowWarning = ShowWarning || m_aTextures[i].IsNullTexture();
 	}
-	if(ShowWarning)
-	{
-		Client()->AddWarning(SWarning(Localize("Some map images could not be loaded. Check the local console for details.")));
-	}
+	m_pMap->UnloadData(pImg->m_ImageName);
+	return !m_aTextures[Index].IsNullTexture();
 }
 
 void CMapImages::OnMapLoad()
@@ -395,16 +452,25 @@ IGraphics::CTextureHandle CMapImages::GetTuneColors()
 
 IGraphics::CTextureHandle CMapImages::GetOverlayBottom()
 {
+#if defined(CONF_LOW_MEMORY)
+	InitOverlayTextures();
+#endif
 	return m_OverlayBottomTexture;
 }
 
 IGraphics::CTextureHandle CMapImages::GetOverlayTop()
 {
+#if defined(CONF_LOW_MEMORY)
+	InitOverlayTextures();
+#endif
 	return m_OverlayTopTexture;
 }
 
 IGraphics::CTextureHandle CMapImages::GetOverlayCenter()
 {
+#if defined(CONF_LOW_MEMORY)
+	InitOverlayTextures();
+#endif
 	return m_OverlayCenterTexture;
 }
 

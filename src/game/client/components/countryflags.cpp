@@ -13,6 +13,8 @@
 #include <engine/shared/linereader.h>
 #include <engine/storage.h>
 
+#include <utility>
+
 bool CCountryFlags::CCountryFlag::operator<(const CCountryFlag &Other) const
 {
 	return str_comp(m_aCountryCodeString, Other.m_aCountryCodeString) < 0;
@@ -93,20 +95,12 @@ void CCountryFlags::LoadCountryflagsIndexfile()
 				continue;
 			}
 
-			char aFlagPath[IO_MAX_PATH_LENGTH];
-			CImageInfo ImageInfo;
-			str_format(aFlagPath, sizeof(aFlagPath), "countryflags/%s.png", CountryFlag.m_aCountryCodeString);
-			if(!Graphics()->LoadPng(ImageInfo, aFlagPath, IStorage::TYPE_ALL))
+#if !defined(CONF_LOW_MEMORY)
+			if(!LoadTexture(CountryFlag))
 			{
-				log_error("countryflags", "Failed to load country flag from '%s'", aFlagPath);
 				continue;
 			}
-
-			CountryFlag.m_Texture = Graphics()->LoadTextureRawMove(ImageInfo, 0, aFlagPath);
-			if(g_Config.m_Debug)
-			{
-				log_trace("countryflags", "Loaded country flag '%s'", CountryFlag.m_aCountryCodeString);
-			}
+#endif
 			m_vCountryFlags.push_back(CountryFlag);
 		}
 	}
@@ -146,6 +140,25 @@ void CCountryFlags::LoadCountryflagsIndexfile()
 	}
 
 	log_debug("countryflags", "Loaded %" PRIzu " country flags", m_vCountryFlags.size());
+}
+
+bool CCountryFlags::LoadTexture(CCountryFlag &Flag)
+{
+	char aFlagPath[IO_MAX_PATH_LENGTH];
+	CImageInfo ImageInfo;
+	str_format(aFlagPath, sizeof(aFlagPath), "countryflags/%s.png", Flag.m_aCountryCodeString);
+	if(!Graphics()->LoadPng(ImageInfo, aFlagPath, IStorage::TYPE_ALL))
+	{
+		log_error("countryflags", "Failed to load country flag from '%s'", aFlagPath);
+		return false;
+	}
+
+	Flag.m_Texture = Graphics()->LoadTextureRawMove(ImageInfo, 0, aFlagPath);
+	if(g_Config.m_Debug)
+	{
+		log_trace("countryflags", "Loaded country flag '%s'", Flag.m_aCountryCodeString);
+	}
+	return true;
 }
 
 void CCountryFlags::OnInit()
@@ -189,5 +202,12 @@ void CCountryFlags::Render(const CCountryFlag &Flag, ColorRGBA Color, float x, f
 
 void CCountryFlags::Render(int CountryCode, ColorRGBA Color, float x, float y, float w, float h)
 {
+#if defined(CONF_LOW_MEMORY)
+	CCountryFlag &Flag = m_vCountryFlags[m_aCountryCodeToIndexTable[CountryCode - CountryCode::MINIMUM]];
+	if(!std::exchange(Flag.m_TriedToLoadTexture, true))
+	{
+		LoadTexture(Flag);
+	}
+#endif
 	Render(GetByCountryCode(CountryCode), Color, x, y, w, h);
 }

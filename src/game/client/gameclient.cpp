@@ -1691,10 +1691,10 @@ void CGameClient::InvalidateSnapshot()
 
 void CGameClient::OnNewSnapshot(bool DummySwapped)
 {
-	auto &&Evolve = [this](CNetObj_Character *pCharacter, int Tick) {
-		CWorldCore TempWorld;
+	CWorldCore TempWorld;
+	CTeamsCore TempTeams;
+	auto &&Evolve = [this, &TempWorld, &TempTeams](CNetObj_Character *pCharacter, int Tick) {
 		CCharacterCore TempCore = CCharacterCore();
-		CTeamsCore TempTeams = CTeamsCore();
 		TempCore.Init(&TempWorld, Collision(), &TempTeams);
 		TempCore.Read(pCharacter);
 		TempCore.m_ActiveWeapon = pCharacter->m_Weapon;
@@ -2199,27 +2199,21 @@ void CGameClient::OnNewSnapshot(bool DummySwapped)
 	};
 	std::stable_sort(m_Snap.m_apInfoByScore, m_Snap.m_apInfoByScore + MAX_CLIENTS, SortByTimeScore);
 
+	const auto SortByTeam = [this](const CNetObj_PlayerInfo *pPlayer1, const CNetObj_PlayerInfo *pPlayer2) -> bool {
+		if(!pPlayer2)
+			return static_cast<bool>(pPlayer1);
+		if(!pPlayer1)
+			return false;
+		return m_Teams.Team(pPlayer1->m_ClientId) < m_Teams.Team(pPlayer2->m_ClientId);
+	};
+
 	// sort player infos by DDRace Team (and score between)
-	int Index = 0;
-	for(int Team = TEAM_FLOCK; Team < NUM_DDRACE_TEAMS; ++Team)
-	{
-		for(int i = 0; i < MAX_CLIENTS && Index < MAX_CLIENTS; ++i)
-		{
-			if(m_Snap.m_apInfoByScore[i] && m_Teams.Team(m_Snap.m_apInfoByScore[i]->m_ClientId) == Team)
-				m_Snap.m_apInfoByDDTeamScore[Index++] = m_Snap.m_apInfoByScore[i];
-		}
-	}
+	mem_copy(m_Snap.m_apInfoByDDTeamScore, m_Snap.m_apInfoByScore, sizeof(m_Snap.m_apInfoByDDTeamScore));
+	std::stable_sort(m_Snap.m_apInfoByDDTeamScore, m_Snap.m_apInfoByDDTeamScore + MAX_CLIENTS, SortByTeam);
 
 	// sort player infos by DDRace Team (and name between)
-	Index = 0;
-	for(int Team = TEAM_FLOCK; Team < NUM_DDRACE_TEAMS; ++Team)
-	{
-		for(int i = 0; i < MAX_CLIENTS && Index < MAX_CLIENTS; ++i)
-		{
-			if(m_Snap.m_apInfoByName[i] && m_Teams.Team(m_Snap.m_apInfoByName[i]->m_ClientId) == Team)
-				m_Snap.m_apInfoByDDTeamName[Index++] = m_Snap.m_apInfoByName[i];
-		}
-	}
+	mem_copy(m_Snap.m_apInfoByDDTeamName, m_Snap.m_apInfoByName, sizeof(m_Snap.m_apInfoByDDTeamName));
+	std::stable_sort(m_Snap.m_apInfoByDDTeamName, m_Snap.m_apInfoByDDTeamName + MAX_CLIENTS, SortByTeam);
 
 	if(ServerInfo.m_aGameType[0] != '0')
 	{

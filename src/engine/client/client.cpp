@@ -951,10 +951,12 @@ void CClient::LoadDebugFont()
 IClient::CSnapItem CClient::SnapGetItem(int SnapId, int Index) const
 {
 	dbg_assert(SnapId >= 0 && SnapId < NUM_SNAPSHOT_TYPES, "invalid SnapId");
+	UpdateSnapshotHashlist(SnapId);
 	const CSnapshot *pSnapshot = m_aapSnapshots[g_Config.m_ClDummy][SnapId]->m_pAltSnap;
 	const CSnapshotItem *pSnapshotItem = pSnapshot->GetItem(Index);
+	const int InternalType = pSnapshotItem->InternalType();
 	CSnapItem Item;
-	Item.m_Type = pSnapshot->GetItemType(Index);
+	Item.m_Type = InternalType < CSnapshot::OFFSET_UUID_TYPE ? InternalType : m_aaSnapshotExtendedTypes[SnapId][CSnapshot::MAX_TYPE - InternalType];
 	Item.m_Id = pSnapshotItem->Id();
 	Item.m_pData = pSnapshotItem->Data();
 	Item.m_DataSize = pSnapshot->GetItemSize(Index);
@@ -964,18 +966,39 @@ IClient::CSnapItem CClient::SnapGetItem(int SnapId, int Index) const
 const void *CClient::SnapFindItem(int SnapId, int Type, int Id) const
 {
 	dbg_assert(SnapId >= 0 && SnapId < NUM_SNAPSHOT_TYPES, "invalid SnapId");
-	const CSnapshotStorage::CHolder *pHolder = m_aapSnapshots[g_Config.m_ClDummy][SnapId];
-	if(!pHolder)
+	if(!m_aapSnapshots[g_Config.m_ClDummy][SnapId])
 		return nullptr;
 
-	// rebuild the key hash lazily when the snapshot in this slot changed
-	if(m_apSnapshotHashlistSnaps[SnapId] != pHolder->m_pAltSnap || m_aSnapshotHashlistTicks[SnapId] != pHolder->m_Tick)
+	UpdateSnapshotHashlist(SnapId);
+	if(Type >= OFFSET_UUID)
 	{
-		CSnapshot::GenerateHash(m_aaSnapshotHashlists[SnapId], pHolder->m_pAltSnap);
-		m_apSnapshotHashlistSnaps[SnapId] = pHolder->m_pAltSnap;
-		m_aSnapshotHashlistTicks[SnapId] = pHolder->m_Tick;
+		const auto &aExtendedTypes = m_aaSnapshotExtendedTypes[SnapId];
+		const int Index = std::find(std::begin(aExtendedTypes), std::end(aExtendedTypes), Type) - std::begin(aExtendedTypes);
+		if(Index == (int)std::size(aExtendedTypes))
+			return nullptr;
+		Type = CSnapshot::MAX_TYPE - Index;
 	}
-	return pHolder->m_pAltSnap->FindItem(Type, Id, m_aaSnapshotHashlists[SnapId]);
+	return m_aapSnapshots[g_Config.m_ClDummy][SnapId]->m_pAltSnap->FindItem(Type, Id, m_aaSnapshotHashlists[SnapId]);
+}
+
+void CClient::UpdateSnapshotHashlist(int SnapId) const
+{
+	const CSnapshotStorage::CHolder *pHolder = m_aapSnapshots[g_Config.m_ClDummy][SnapId];
+	const CSnapshot *pSnapshot = pHolder->m_pAltSnap;
+	// rebuild the key hash lazily when the snapshot in this slot changed
+	if(m_apSnapshotHashlistSnaps[SnapId] == pSnapshot && m_aSnapshotHashlistTicks[SnapId] == pHolder->m_Tick)
+		return;
+
+	CSnapshot::GenerateHash(m_aaSnapshotHashlists[SnapId], pSnapshot);
+	std::fill(std::begin(m_aaSnapshotExtendedTypes[SnapId]), std::end(m_aaSnapshotExtendedTypes[SnapId]), -1);
+	for(int i = 0; i < pSnapshot->NumItems(); i++)
+	{
+		const CSnapshotItem *pItem = pSnapshot->GetItem(i);
+		if(pItem->InternalType() == NETOBJTYPE_EX)
+			m_aaSnapshotExtendedTypes[SnapId][CSnapshot::MAX_TYPE - pItem->Id()] = pSnapshot->GetExternalItemType(pItem->Id());
+	}
+	m_apSnapshotHashlistSnaps[SnapId] = pSnapshot;
+	m_aSnapshotHashlistTicks[SnapId] = pHolder->m_Tick;
 }
 
 void CClient::InvalidateSnapshotHashlists()
@@ -2839,6 +2862,7 @@ void CClient::OnDemoPlayerSnapshot(const void *pData, int Size)
 	std::swap(m_aapSnapshots[0][SNAP_PREV], m_aapSnapshots[0][SNAP_CURRENT]);
 	mem_copy(m_aapSnapshots[0][SNAP_CURRENT]->m_pSnap, pData, Size);
 	mem_copy(m_aapSnapshots[0][SNAP_CURRENT]->m_pAltSnap, &AltSnapBuffer, AltSnapSize);
+	InvalidateSnapshotHashlists();
 
 	GameClient()->OnNewSnapshot(false);
 }

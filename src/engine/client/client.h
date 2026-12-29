@@ -206,6 +206,8 @@ class CClient : public IClient, public CDemoPlayer::IListener
 	mutable CSnapshot::CItemList m_aaSnapshotHashlists[NUM_SNAPSHOT_TYPES][CSnapshot::HASHLIST_SIZE];
 	mutable const CSnapshot *m_apSnapshotHashlistSnaps[NUM_SNAPSHOT_TYPES] = {nullptr, nullptr};
 	mutable int m_aSnapshotHashlistTicks[NUM_SNAPSHOT_TYPES] = {-1, -1};
+	mutable int m_aaSnapshotExtendedTypes[NUM_SNAPSHOT_TYPES][CSnapshotBuilder::MAX_EXTENDED_ITEM_TYPES];
+	void UpdateSnapshotHashlist(int SnapId) const;
 	void InvalidateSnapshotHashlists();
 
 	int m_aReceivedSnapshots[NUM_DUMMIES] = {0, 0};

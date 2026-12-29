@@ -172,11 +172,13 @@ public:
 
 class CSnapshotBuilder
 {
+public:
 	enum
 	{
 		MAX_EXTENDED_ITEM_TYPES = 64,
 	};
 
+private:
 	char m_aData[CSnapshot::MAX_SIZE];
 	int m_DataSize;
 

@@ -13,6 +13,7 @@ You can get binary releases on the [DDNet website](https://ddnet.org/downloads/)
 - [Code Browser](https://ddnet.org/codebrowser/DDNet/)
 - [Source Code Documentation](https://codedoc.ddnet.org/)
 - [Building Guide](docs/BUILDING.md)
+- [Terminal Guide](docs/TERMINAL.md)
 - [Debugging Guide](docs/DEBUGGING.md)
 - [Contributing Guide](docs/CONTRIBUTING.md)
 

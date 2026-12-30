@@ -62,6 +62,8 @@ ColorRGBA CEditor::GetButtonColor(const void *pId, int Checked)
 		return ColorRGBA(1, 0, 0, 0.5f);
 
 	default: // regular
+		if(Ui()->InTerminal())
+			return Ui()->TerminalButtonColor(ColorRGBA(1.0f, 1.0f, 1.0f, 0.5f), false, Ui()->HotItem() == pId, Ui()->CheckActiveItem(pId));
 		if(Ui()->HotItem() == pId)
 			return ColorRGBA(1, 1, 1, 0.75f);
 		return ColorRGBA(1, 1, 1, 0.5f);
@@ -306,7 +308,10 @@ SEditResult<int> CEditor::UiDoValueSelector(const void *pId, CUIRect *pRect, con
 			str_format(aBuf, sizeof(aBuf), "#%06X", Current);
 		else
 			str_format(aBuf, sizeof(aBuf), "%d", Current);
-		pRect->Draw(pColor ? *pColor : GetButtonColor(pId, 0), Corners, 3.0f);
+		if(Ui()->InTerminal() && (pColor == nullptr || *pColor == ColorRGBA(1.0f, 1.0f, 1.0f, 0.5f)))
+			pRect->Draw(Ui()->TerminalInputColor(false, Ui()->HotItem() == pId), Corners, 3.0f);
+		else
+			pRect->Draw(pColor ? *pColor : GetButtonColor(pId, 0), Corners, 3.0f);
 		Ui()->DoLabel(pRect, aBuf, 10, TEXTALIGN_MC);
 	}
 

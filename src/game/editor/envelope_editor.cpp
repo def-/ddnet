@@ -158,13 +158,16 @@ void CEnvelopeEditor::Render(CUIRect View)
 	std::shared_ptr<CEnvelope> pEnvelope = Map()->m_vpEnvelopes.empty() ? nullptr : Map()->m_vpEnvelopes[Map()->m_SelectedEnvelope];
 	CState &State = Map()->m_EnvelopeEditorState;
 
-	CUIRect ToolBar, CurveBar, ColorBar, DragBar;
+	const bool NarrowTerminal = Ui()->InTerminal() && View.w < 640.0f;
+	CUIRect ToolBar, SecondToolBar, CurveBar, ColorBar, DragBar;
 	View.HSplitTop(30.0f, &DragBar, nullptr);
 	DragBar.y -= 2.0f;
 	DragBar.w += 2.0f;
 	DragBar.h += 4.0f;
 	Editor()->DoEditorDragBar(View, &DragBar, CEditor::EDragSide::TOP, &Editor()->m_aExtraEditorSplits[CEditor::EXTRAEDITOR_ENVELOPES]);
 	View.HSplitTop(15.0f, &ToolBar, &View);
+	if(NarrowTerminal)
+		View.HSplitTop(15.0f, &SecondToolBar, &View);
 	View.HSplitTop(15.0f, &CurveBar, &View);
 	ToolBar.Margin(2.0f, &ToolBar);
 	CurveBar.Margin(2.0f, &CurveBar);
@@ -295,6 +298,9 @@ void CEnvelopeEditor::Render(CUIRect View)
 			// Margin on the right side
 			ToolBar.VSplitRight(7.0f, &ToolBar, nullptr);
 		}
+
+		if(NarrowTerminal)
+			SecondToolBar.Margin(2.0f, &ToolBar);
 
 		CUIRect Shifter, Inc, Dec;
 		ToolBar.VSplitLeft(60.0f, &Shifter, &ToolBar);

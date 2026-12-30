@@ -599,6 +599,12 @@ void CEditor::DoToolbarLayers(CUIRect ToolBar)
 
 		ToolbarTop.VSplitLeft(5.0f, nullptr, &ToolbarTop);
 
+		// The next buttons are in the bottom line if the terminal is narrow
+		CUIRect PaletteBar = ToolbarTop;
+		const bool NarrowTerminal = Ui()->InTerminal() && ToolBar.w < 580.0f;
+		if(NarrowTerminal)
+			ToolbarBottom.VSplitRight(190.0f, &ToolbarBottom, &ToolbarTop);
+
 		// undo/redo group
 		ToolbarTop.VSplitLeft(25.0f, &Button, &ToolbarTop);
 		static int s_UndoButton = 0;
@@ -670,6 +676,9 @@ void CEditor::DoToolbarLayers(CUIRect ToolBar)
 					pLayer->BrushRotate(s_RotationAmount / 360.0f * pi * 2);
 			}
 		}
+
+		if(NarrowTerminal)
+			ToolbarTop = PaletteBar;
 
 		// Color pipette and palette
 		{
@@ -3508,7 +3517,7 @@ void CEditor::RenderModebar(CUIRect View)
 	CUIRect Mentions, IngameMoved, ModeButtons, ModeButton;
 	View.HSplitTop(12.0f, &Mentions, &View);
 	View.HSplitTop(12.0f, &IngameMoved, &View);
-	View.HSplitBottom(22.0f, nullptr, &ModeButtons);
+	View.HSplitBottom(Ui()->InTerminal() ? 14.0f : 22.0f, nullptr, &ModeButtons);
 	const float Width = m_ToolBoxWidth - 5.0f;
 	ModeButtons.VSplitLeft(Width, &ModeButtons, nullptr);
 	const float ButtonWidth = Width / 3;
@@ -3769,6 +3778,23 @@ void CEditor::Render()
 	// reset tip
 	str_copy(m_aTooltip, "");
 
+	if(Ui()->InTerminal())
+	{
+		if(View.w < 420.0f || View.h < 280.0f)
+		{
+			Ui()->DoLabel(&View, "The terminal is too small for the editor. Press Esc to go back.", 10.0f, TEXTALIGN_MC, {.m_MaxWidth = View.w});
+			if(Ui()->ConsumeHotkey(CUi::HOTKEY_ESCAPE))
+			{
+				OnClose();
+				g_Config.m_ClEditor = 0;
+			}
+			return;
+		}
+		m_ToolBoxWidth = std::min(m_ToolBoxWidth, View.w / 2.0f);
+		for(float &Split : m_aExtraEditorSplits)
+			Split = std::min(Split, View.h / 2.0f);
+	}
+
 	// render checker
 	RenderBackground(View, m_CheckerTexture, 32.0f, 1.0f);
 
@@ -3778,7 +3804,7 @@ void CEditor::Render()
 	if(m_GuiActive)
 	{
 		View.HSplitTop(20.0f, &MenuBar, &View);
-		View.HSplitTop(78.0f, &ToolBar, &View);
+		View.HSplitTop(Ui()->InTerminal() ? (View.h >= 500.0f ? 56.0f : 42.0f) : 78.0f, &ToolBar, &View);
 		View.VSplitLeft(m_ToolBoxWidth, &ToolBox, &View);
 
 		View.HSplitBottom(16.0f, &View, &StatusBar);
@@ -4235,22 +4261,25 @@ void CEditor::RenderMousePointer()
 	constexpr float CursorSize = 16.0f;
 
 	// Cursor
-	Graphics()->WrapClamp();
-	Graphics()->TextureSet(m_aCursorTextures[m_CursorType]);
-	Graphics()->QuadsBegin();
-	if(m_CursorType == CURSOR_RESIZE_V)
+	if(!Input()->MouseIsAbsolute())
 	{
-		Graphics()->QuadsSetRotation(pi / 2.0f);
+		Graphics()->WrapClamp();
+		Graphics()->TextureSet(m_aCursorTextures[m_CursorType]);
+		Graphics()->QuadsBegin();
+		if(m_CursorType == CURSOR_RESIZE_V)
+		{
+			Graphics()->QuadsSetRotation(pi / 2.0f);
+		}
+		if(m_pUiGotContext == Ui()->HotItem())
+		{
+			Graphics()->SetColor(1.0f, 0.0f, 0.0f, 1.0f);
+		}
+		const float CursorOffset = m_CursorType == CURSOR_RESIZE_V || m_CursorType == CURSOR_RESIZE_H ? -CursorSize / 2.0f : 0.0f;
+		IGraphics::CQuadItem QuadItem(Ui()->MouseX() + CursorOffset, Ui()->MouseY() + CursorOffset, CursorSize, CursorSize);
+		Graphics()->QuadsDrawTL(&QuadItem, 1);
+		Graphics()->QuadsEnd();
+		Graphics()->WrapNormal();
 	}
-	if(m_pUiGotContext == Ui()->HotItem())
-	{
-		Graphics()->SetColor(1.0f, 0.0f, 0.0f, 1.0f);
-	}
-	const float CursorOffset = m_CursorType == CURSOR_RESIZE_V || m_CursorType == CURSOR_RESIZE_H ? -CursorSize / 2.0f : 0.0f;
-	IGraphics::CQuadItem QuadItem(Ui()->MouseX() + CursorOffset, Ui()->MouseY() + CursorOffset, CursorSize, CursorSize);
-	Graphics()->QuadsDrawTL(&QuadItem, 1);
-	Graphics()->QuadsEnd();
-	Graphics()->WrapNormal();
 
 	// Pipette color
 	if(m_ColorPipetteActive)
@@ -4612,6 +4641,7 @@ void CEditor::Init()
 	m_pTextRender = Kernel()->RequestInterface<ITextRender>();
 	m_pStorage = Kernel()->RequestInterface<IStorage>();
 	m_pSound = Kernel()->RequestInterface<ISound>();
+	m_UI.SetCellSize(vec2(6.0f, 14.0f)); // the lines of the editor are between 12 and 20 units high
 	m_UI.Init(Kernel());
 	m_UI.SetDispatchInputCallback([this](const IInput::CEvent &Event) {
 		OnInput(Event);
@@ -4898,6 +4928,8 @@ void CEditor::OnInput(const IInput::CEvent &Event)
 
 void CEditor::OnRender()
 {
+	CUIElementBase::Init(Ui()); // screenshots of terminals start after the update and have another layout
+
 	Ui()->SetMouseSlow(false);
 
 	// toggle gui

@@ -97,10 +97,19 @@ void CFileBrowser::Render()
 	Ui()->SetHotItem(this);
 
 	View.Draw(ColorRGBA(0.0f, 0.0f, 0.0f, 0.25f), IGraphics::CORNER_NONE, 0.0f);
-	View.VMargin(150.0f, &View);
-	View.HMargin(50.0f, &View);
-	View.Draw(ColorRGBA(0.0f, 0.0f, 0.0f, 0.75f), IGraphics::CORNER_ALL, 5.0f);
-	View.Margin(10.0f, &View);
+	if(Ui()->InTerminal())
+	{
+		View.Margin(vec2(std::clamp((View.w - 480.0f) / 2.0f, 0.0f, 150.0f), std::clamp((View.h - 336.0f) / 2.0f, 0.0f, 50.0f)), &View);
+		Ui()->DrawTerminalFrame(&View, CUi::TERMINAL_POPUP_COLOR, Ui()->AccentColor(), nullptr, nullptr);
+		View.Margin(vec2(12.0f, 14.0f), &View);
+	}
+	else
+	{
+		View.VMargin(150.0f, &View);
+		View.HMargin(50.0f, &View);
+		View.Draw(ColorRGBA(0.0f, 0.0f, 0.0f, 0.75f), IGraphics::CORNER_ALL, 5.0f);
+		View.Margin(10.0f, &View);
+	}
 
 	CUIRect Title, FileBox, FileBoxLabel, ButtonBar, PathBox;
 	View.HSplitTop(20.0f, &Title, &View);
@@ -169,7 +178,7 @@ void CFileBrowser::Render()
 	}
 
 	// Title
-	Title.Draw(ColorRGBA(1.0f, 1.0f, 1.0f, 0.25f), IGraphics::CORNER_ALL, 5.0f);
+	Title.Draw(ColorRGBA(1.0f, 1.0f, 1.0f, Ui()->InTerminal() ? 0.1f : 0.25f), IGraphics::CORNER_ALL, 5.0f);
 	Title.VMargin(10.0f, &Title);
 	Ui()->DoLabel(&Title, m_aTitle, 12.0f, TEXTALIGN_ML);
 

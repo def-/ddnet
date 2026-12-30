@@ -128,7 +128,7 @@ void CMapView::Render(CUIRect View)
 	else
 	{
 		// fix aspect ratio of the image in the picker
-		float Max = std::min(View.w, View.h);
+		float Max = std::max(std::min(View.w, View.h), 1.0f);
 		View.w = View.h = Max;
 	}
 

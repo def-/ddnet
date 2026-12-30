@@ -46,6 +46,7 @@ void CScrollRegion::Begin(CUIRect *pClipRect, const CScrollRegionParams *pParams
 	m_ContentSize = 0.0f;
 
 	Ui()->ClipEnable(&m_ContentAreaRect);
+	Ui()->BeginFocusScrollRegion(this);
 	*pClipRect = m_ContentAreaRect;
 	if(m_Params.m_ScrollHorizontal)
 		pClipRect->x += m_ContentScrollOffset;
@@ -55,6 +56,7 @@ void CScrollRegion::Begin(CUIRect *pClipRect, const CScrollRegionParams *pParams
 
 void CScrollRegion::End()
 {
+	Ui()->EndFocusScrollRegion();
 	Ui()->ClipDisable();
 
 	// only show scrollbar if content overflows
@@ -76,7 +78,21 @@ bool CScrollRegion::AddRect(const CUIRect &Rect, bool ShouldScrollHere)
 		m_ContentSize = std::max(std::ceil(Rect.y + Rect.h - (m_ContentAreaRect.y + m_ContentScrollOffset)), m_ContentSize);
 	if(ShouldScrollHere)
 		ScrollHere();
+	if(Ui()->InTerminal() && Ui()->KeyboardUsed())
+	{
+		// The next item must exist before it can be selected with the keyboard
+		CUIRect ReachableRect = Rect;
+		ReachableRect.y -= ContentAreaSize() / 2.0f;
+		ReachableRect.h += ContentAreaSize();
+		return !RectClipped(ReachableRect);
+	}
 	return !RectClipped(Rect);
+}
+
+void CScrollRegion::ScrollIntoView(const CUIRect &Rect)
+{
+	m_LastAddedRect = Rect;
+	ScrollHere();
 }
 
 void CScrollRegion::ScrollHere(EScrollOption Option)
@@ -202,6 +218,13 @@ CUIRect CScrollRegion::SplitContentArea()
 	{
 		ScrollbarBg.Margin(m_Params.m_ScrollbarMargin, &m_RailRect);
 	}
+	if(Ui()->InTerminal())
+	{
+		if(m_Params.m_ScrollHorizontal)
+			ScrollbarBg.HSplitBottom(Ui()->CellSize().y, nullptr, &m_RailRect);
+		else
+			ScrollbarBg.VSplitRight(Ui()->CellSize().x, nullptr, &m_RailRect);
+	}
 
 	return ScrollbarBg;
 }
@@ -209,7 +232,11 @@ CUIRect CScrollRegion::SplitContentArea()
 void CScrollRegion::DrawBackground(const CUIRect &ScrollbarBg)
 {
 	// only show scrollbar if required
-	if(ScrollbarShown())
+	if(ScrollbarShown() && Ui()->InTerminal())
+	{
+		m_RailRect.Draw(ColorRGBA(1.0f, 1.0f, 1.0f, 0.08f), IGraphics::CORNER_NONE, 0.0f);
+	}
+	else if(ScrollbarShown())
 	{
 		if(m_Params.m_ScrollbarBgColor.a > 0.0f)
 		{
@@ -322,7 +349,7 @@ void CScrollRegion::DoSlider()
 	const void *pId = &m_ScrollPos;
 	const float MousePos = m_Params.m_ScrollHorizontal ? Ui()->MouseX() : Ui()->MouseY();
 	const bool WasActive = Ui()->ActiveItem() == pId;
-	Ui()->DoButtonLogic(pId, 0, &m_RailRect, BUTTONFLAG_LEFT); // Result ignored, we only care about the button becoming and being active
+	Ui()->DoButtonLogic(pId, 0, &m_RailRect, BUTTONFLAG_LEFT | BUTTONFLAG_NO_FOCUS); // Result ignored, we only care about the button becoming and being active
 	if(Ui()->CheckActiveItem(pId))
 	{
 		if(!WasActive)
@@ -336,8 +363,15 @@ void CScrollRegion::DoSlider()
 	}
 
 	m_ScrollPos = std::clamp(m_ScrollPos, 0.0f, MaxScroll());
-	m_ContentScrollOffset = -m_ScrollPos;
+	m_ContentScrollOffset = m_Params.m_ScrollHorizontal ? -CUIRect::SnapWidth(m_ScrollPos) : -CUIRect::SnapHeight(m_ScrollPos);
 
+	if(Ui()->InTerminal())
+	{
+		// Not aligned to the characters, so it moves smoothly
+		const bool Highlighted = Ui()->CheckActiveItem(pId) || Ui()->HotItem() == pId;
+		Graphics()->DrawRect(Slider.x, Slider.y, Slider.w, Slider.h, Highlighted ? Ui()->AccentColor() : ColorRGBA(1.0f, 1.0f, 1.0f, 0.4f), IGraphics::CORNER_NONE, 0.0f);
+		return;
+	}
 	const float Rounding = m_Params.m_ScrollHorizontal ? Slider.h / 2.0f : Slider.w / 2.0f;
 	Slider.Draw(m_Params.SliderColor(Ui()->CheckActiveItem(pId), Ui()->HotItem() == pId), IGraphics::CORNER_ALL, Rounding);
 }

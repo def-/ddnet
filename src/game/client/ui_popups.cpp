@@ -11,13 +11,28 @@
 
 #include <game/localization.h>
 
+#include <cmath>
+
+static constexpr float TERMINAL_POPUP_MAX_WIDTH = 500.0f;
+
 void CUi::DoPopupMenu(const SPopupMenuId *pId, float X, float Y, float Width, float Height, void *pContext, FPopupMenuFunction pfnFunc, const SPopupMenuProperties &Props)
 {
 	constexpr float Margin = SPopupMenu::POPUP_BORDER + SPopupMenu::POPUP_MARGIN;
-	if(X + Width > Screen()->w - Margin)
-		X = std::max(X - Width, Margin);
-	if(Y + Height > Screen()->h - Margin)
-		Y = std::max(Y - Height, Margin);
+	if(InTerminal())
+	{
+		// The frame is made of characters
+		Width = (std::ceil((Width - 2.0f * Margin) / m_CellSize.x) + 4.0f) * m_CellSize.x;
+		Height = (std::ceil((Height - 2.0f * Margin) / m_CellSize.y) + 2.0f) * m_CellSize.y;
+		X = std::clamp(CUIRect::SnapWidth(X), 0.0f, std::max(Screen()->w - Width, 0.0f));
+		Y = std::clamp(CUIRect::SnapHeight(Y), 0.0f, std::max(Screen()->h - Height, 0.0f));
+	}
+	else
+	{
+		if(X + Width > Screen()->w - Margin)
+			X = std::max(X - Width, Margin);
+		if(Y + Height > Screen()->h - Margin)
+			Y = std::max(Y - Height, Margin);
+	}
 
 	m_vPopupMenus.emplace_back();
 	SPopupMenu *pNewMenu = &m_vPopupMenus.back();
@@ -72,14 +87,32 @@ void CUi::RenderPopupMenus()
 		}
 
 		CUIRect PopupRect = PopupMenu.m_Rect;
-		PopupRect.Draw(PopupMenu.m_Props.m_BorderColor, PopupMenu.m_Props.m_Corners, 3.0f);
-		PopupRect.Margin(SPopupMenu::POPUP_BORDER, &PopupRect);
-		PopupRect.Draw(PopupMenu.m_Props.m_BackgroundColor, PopupMenu.m_Props.m_Corners, 3.0f);
-		PopupRect.Margin(SPopupMenu::POPUP_MARGIN, &PopupRect);
+		if(InTerminal())
+		{
+			DrawTerminalFrame(&PopupRect, TERMINAL_POPUP_COLOR, AccentColor(), nullptr, nullptr);
+			PopupRect.Margin(vec2(2.0f * m_CellSize.x, m_CellSize.y), &PopupRect);
+		}
+		else
+		{
+			PopupRect.Draw(PopupMenu.m_Props.m_BorderColor, PopupMenu.m_Props.m_Corners, 3.0f);
+			PopupRect.Margin(SPopupMenu::POPUP_BORDER, &PopupRect);
+			PopupRect.Draw(PopupMenu.m_Props.m_BackgroundColor, PopupMenu.m_Props.m_Corners, 3.0f);
+			PopupRect.Margin(SPopupMenu::POPUP_MARGIN, &PopupRect);
+		}
 
 		// The popup render function can open/close popups, which may resize the vector and thus
 		// invalidate the variable PopupMenu. We therefore store pId in a separate variable.
+		m_FocusLayer = i + 1;
+		m_PopupContentBottom = 0.0f;
 		EPopupMenuFunctionResult Result = PopupMenu.m_pfnFunc(PopupMenu.m_pContext, PopupRect, Active);
+		m_FocusLayer = 0;
+		if(InTerminal() && i < m_vPopupMenus.size() && m_vPopupMenus[i].m_pId == pId)
+		{
+			// The content can be higher than expected because its lines are aligned to the characters
+			CUIRect &Rect = m_vPopupMenus[i].m_Rect;
+			Rect.h = std::max(Rect.h, CUIRect::SnapHeight(m_PopupContentBottom - Rect.y) + m_CellSize.y);
+			Rect.y = std::clamp(Rect.y, 0.0f, std::max(Screen()->h - Rect.h, 0.0f));
+		}
 		if(Result != POPUP_KEEP_OPEN || (Active && ConsumeHotkey(HOTKEY_ESCAPE)))
 			ClosePopupMenu(pId, Result == POPUP_CLOSE_CURRENT_AND_DESCENDANTS);
 	}
@@ -146,7 +179,7 @@ CUi::EPopupMenuFunctionResult CUi::PopupMessage(void *pContext, CUIRect View, bo
 
 void CUi::ShowPopupMessage(float X, float Y, SMessagePopupContext *pContext)
 {
-	const float TextWidth = std::min(std::ceil(TextRender()->TextWidth(SMessagePopupContext::POPUP_FONT_SIZE, pContext->m_aMessage, -1, -1.0f) + 0.5f), SMessagePopupContext::POPUP_MAX_WIDTH);
+	const float TextWidth = std::min(std::ceil(TextRender()->TextWidth(SMessagePopupContext::POPUP_FONT_SIZE, pContext->m_aMessage, -1, -1.0f) + 0.5f), InTerminal() ? TERMINAL_POPUP_MAX_WIDTH : SMessagePopupContext::POPUP_MAX_WIDTH);
 	float TextHeight = 0.0f;
 	STextSizeProperties TextSizeProps{};
 	TextSizeProps.m_pHeight = &TextHeight;
@@ -173,12 +206,12 @@ void CUi::SConfirmPopupContext::YesNoButtons()
 
 void CUi::ShowPopupConfirm(float X, float Y, SConfirmPopupContext *pContext)
 {
-	const float TextWidth = std::min(std::ceil(TextRender()->TextWidth(SConfirmPopupContext::POPUP_FONT_SIZE, pContext->m_aMessage, -1, -1.0f) + 0.5f), SConfirmPopupContext::POPUP_MAX_WIDTH);
+	const float TextWidth = std::min(std::ceil(TextRender()->TextWidth(SConfirmPopupContext::POPUP_FONT_SIZE, pContext->m_aMessage, -1, -1.0f) + 0.5f), InTerminal() ? TERMINAL_POPUP_MAX_WIDTH : SConfirmPopupContext::POPUP_MAX_WIDTH);
 	float TextHeight = 0.0f;
 	STextSizeProperties TextSizeProps{};
 	TextSizeProps.m_pHeight = &TextHeight;
 	TextRender()->TextWidth(SConfirmPopupContext::POPUP_FONT_SIZE, pContext->m_aMessage, -1, TextWidth, 0, TextSizeProps);
-	const float PopupHeight = TextHeight + SConfirmPopupContext::POPUP_BUTTON_HEIGHT + SConfirmPopupContext::POPUP_BUTTON_SPACING + 10.0f;
+	const float PopupHeight = TextHeight + CUIRect::SnapHeight(SConfirmPopupContext::POPUP_BUTTON_HEIGHT) + (InTerminal() ? 20.0f : SConfirmPopupContext::POPUP_BUTTON_SPACING) + 10.0f;
 	pContext->m_pUI = this;
 	pContext->m_Result = SConfirmPopupContext::UNSET;
 	DoPopupMenu(pContext, X, Y, TextWidth + 10.0f, PopupHeight, pContext, PopupConfirm);
@@ -230,6 +263,7 @@ void CUi::SSelectionPopupContext::Reset()
 	m_Width = 300.0f + (SPopupMenu::POPUP_BORDER + SPopupMenu::POPUP_MARGIN) * 2;
 	m_AlignmentHeight = -1.0f;
 	m_TransparentButtons = false;
+	m_FocusIndex = -1;
 }
 
 CUi::EPopupMenuFunctionResult CUi::PopupSelection(void *pContext, CUIRect View, bool Active)
@@ -266,6 +300,11 @@ CUi::EPopupMenuFunctionResult CUi::PopupSelection(void *pContext, CUIRect View, 
 		View.HSplitTop(pSelectionPopup->m_EntryHeight, &Slot, &View);
 		if(pScrollRegion->AddRect(Slot))
 		{
+			if((int)Index == pSelectionPopup->m_FocusIndex)
+			{
+				pUI->RequestFocusItem(&pSelectionPopup->m_vButtonContainers[Index]);
+				pSelectionPopup->m_FocusIndex = -1;
+			}
 			if(pUI->DoButton_PopupMenu(&pSelectionPopup->m_vButtonContainers[Index], Entry.c_str(), &Slot, pSelectionPopup->m_FontSize, TEXTALIGN_ML, pSelectionPopup->m_EntryPadding, pSelectionPopup->m_TransparentButtons))
 			{
 				pSelectionPopup->m_pSelection = &Entry;
@@ -283,7 +322,7 @@ CUi::EPopupMenuFunctionResult CUi::PopupSelection(void *pContext, CUIRect View, 
 void CUi::ShowPopupSelection(float X, float Y, SSelectionPopupContext *pContext)
 {
 	const STextBoundingBox TextBoundingBox = TextRender()->TextBoundingBox(pContext->m_FontSize, pContext->m_aMessage, -1, pContext->m_Width);
-	const float PopupHeight = std::min((pContext->m_aMessage[0] == '\0' ? -pContext->m_EntrySpacing : TextBoundingBox.m_H) + pContext->m_vEntries.size() * (pContext->m_EntryHeight + pContext->m_EntrySpacing) + (SPopupMenu::POPUP_BORDER + SPopupMenu::POPUP_MARGIN) * 2, Screen()->h * 0.4f);
+	const float PopupHeight = std::min((pContext->m_aMessage[0] == '\0' ? -pContext->m_EntrySpacing : TextBoundingBox.m_H) + pContext->m_vEntries.size() * (CUIRect::SnapHeight(pContext->m_EntryHeight) + CUIRect::SnapHeight(pContext->m_EntrySpacing)) + (SPopupMenu::POPUP_BORDER + SPopupMenu::POPUP_MARGIN) * 2, Screen()->h * 0.4f);
 	pContext->m_pUI = this;
 	pContext->m_pSelection = nullptr;
 	pContext->m_SelectionIndex = -1;
@@ -291,7 +330,11 @@ void CUi::ShowPopupSelection(float X, float Y, SSelectionPopupContext *pContext)
 	if(pContext->m_AlignmentHeight >= 0.0f)
 	{
 		constexpr float Margin = SPopupMenu::POPUP_BORDER + SPopupMenu::POPUP_MARGIN;
-		if(X + pContext->m_Width > Screen()->w - Margin)
+		if(InTerminal())
+		{
+			X -= m_CellSize.x;
+		}
+		else if(X + pContext->m_Width > Screen()->w - Margin)
 		{
 			X = std::max(X - pContext->m_Width, Margin);
 		}
@@ -340,6 +383,7 @@ int CUi::DoDropDown(CUIRect *pRect, int CurSelection, const char **pStrs, int Nu
 		State.m_SelectionPopupContext.m_Width = pRect->w;
 		State.m_SelectionPopupContext.m_AlignmentHeight = pRect->h;
 		State.m_SelectionPopupContext.m_TransparentButtons = true;
+		State.m_SelectionPopupContext.m_FocusIndex = CurSelection;
 		ShowPopupSelection(pRect->x, pRect->y, &State.m_SelectionPopupContext);
 	}
 
@@ -583,13 +627,28 @@ CUi::EPopupMenuFunctionResult CUi::PopupColorPicker(void *pContext, CUIRect View
 	const float MarkerOutlineInd = PickerColorHSV.z > 0.5f ? 0.0f : 1.0f;
 	const ColorRGBA MarkerOutline = ColorRGBA(MarkerOutlineInd, MarkerOutlineInd, MarkerOutlineInd, 1.0f);
 
-	pUI->Graphics()->TextureClear();
-	pUI->Graphics()->QuadsBegin();
-	pUI->Graphics()->SetColor(MarkerOutline);
-	pUI->Graphics()->DrawCircle(MarkerX, MarkerY, 4.5f, 32);
-	pUI->Graphics()->SetColor(PickerColorRGB);
-	pUI->Graphics()->DrawCircle(MarkerX, MarkerY, 3.5f, 32);
-	pUI->Graphics()->QuadsEnd();
+	// The markers are smaller than the pixels that are made of characters
+	const bool CharacterMarkers = pUI->TextRender()->GraphicsLineHeight() > 0.0f;
+	const auto &&DrawCharacterMarker = [&](const char *pMarker, vec2 Position, ColorRGBA Color) {
+		pUI->TextRender()->TextColor(Color);
+		pUI->TextRender()->Text(Position.x - pUI->CellSize().x / 2.0f, Position.y - pUI->CellSize().y / 2.0f, pUI->TerminalFontSize(true), pMarker);
+		pUI->TextRender()->TextColor(pUI->TextRender()->DefaultTextColor());
+	};
+
+	if(CharacterMarkers)
+	{
+		DrawCharacterMarker("○", vec2(std::min(MarkerX, ColorsArea.x + ColorsArea.w - 1.0f), std::min(MarkerY, ColorsArea.y + ColorsArea.h - 1.0f)), MarkerOutline);
+	}
+	else
+	{
+		pUI->Graphics()->TextureClear();
+		pUI->Graphics()->QuadsBegin();
+		pUI->Graphics()->SetColor(MarkerOutline);
+		pUI->Graphics()->DrawCircle(MarkerX, MarkerY, 4.5f, 32);
+		pUI->Graphics()->SetColor(PickerColorRGB);
+		pUI->Graphics()->DrawCircle(MarkerX, MarkerY, 3.5f, 32);
+		pUI->Graphics()->QuadsEnd();
+	}
 
 	// Marker Hue Area
 	CUIRect HueMarker;
@@ -601,9 +660,16 @@ CUi::EPopupMenuFunctionResult CUi::PopupColorPicker(void *pContext, CUIRect View
 	const float HueMarkerOutlineColor = PickerColorHSV.x > 0.75f ? 1.0f : 0.0f;
 	const ColorRGBA HueMarkerOutline = ColorRGBA(HueMarkerOutlineColor, HueMarkerOutlineColor, HueMarkerOutlineColor, 1.0f);
 
-	HueMarker.Draw(HueMarkerOutline, IGraphics::CORNER_ALL, 1.2f);
-	HueMarker.Margin(1.2f, &HueMarker);
-	HueMarker.Draw(HueMarkerColor, IGraphics::CORNER_ALL, 1.2f);
+	if(CharacterMarkers)
+	{
+		DrawCharacterMarker("━━", vec2(HueArea.x + pUI->CellSize().x / 2.0f, std::min(HueMarker.y + HueMarker.h / 2.0f, HueArea.y + HueArea.h - 1.0f)), HueMarkerOutline);
+	}
+	else
+	{
+		HueMarker.Draw(HueMarkerOutline, IGraphics::CORNER_ALL, 1.2f);
+		HueMarker.Margin(1.2f, &HueMarker);
+		HueMarker.Draw(HueMarkerColor, IGraphics::CORNER_ALL, 1.2f);
+	}
 
 	pColorPicker->m_HsvaColor = PickerColorHSV;
 	pColorPicker->m_RgbaColor = PickerColorRGB;
@@ -633,5 +699,5 @@ void CUi::ShowPopupColorPicker(float X, float Y, SColorPickerPopupContext *pCont
 	pContext->m_pUI = this;
 	if(pContext->m_ColorMode == SColorPickerPopupContext::MODE_UNSET)
 		pContext->m_ColorMode = SColorPickerPopupContext::MODE_HSVA;
-	DoPopupMenu(pContext, X, Y, 160.0f + 10.0f, 209.0f + 10.0f, pContext, PopupColorPicker);
+	DoPopupMenu(pContext, X, Y, InTerminal() ? 390.0f : 160.0f + 10.0f, 209.0f + 10.0f, pContext, PopupColorPicker);
 }

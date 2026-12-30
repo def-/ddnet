@@ -9,6 +9,7 @@
 
 #include <engine/graphics.h>
 #include <engine/shared/config.h>
+#include <engine/textrender.h>
 
 #include <generated/client_data.h>
 #include <generated/client_data7.h>
@@ -266,6 +267,20 @@ void CRenderTools::RenderTee(const CAnimState *pAnim, const CTeeRenderInfo *pInf
 
 void CRenderTools::RenderIdleTeeAtCenter(const CTeeRenderInfo *pInfo, vec2 Center, int Emote, vec2 Dir, float Alpha) const
 {
+	if(TextRender()->GraphicsLineHeight() > pInfo->m_Size * 0.55f)
+	{
+		const vec2 CharacterSize = TextRender()->CharacterSize();
+		// Only the color of a tee is recognizable if it has one line in a terminal
+		const CTeeRenderInfo::CSixup &Sixup = pInfo->m_aSixup[g_Config.m_ClDummy];
+		ColorHSLA Color = color_cast<ColorHSLA>(Sixup.PartTexture(protocol7::SKINPART_BODY).IsValid() ? Sixup.m_BloodColor : (pInfo->m_CustomColoredSkin ? pInfo->m_ColorBody : pInfo->m_BloodColor));
+		Color.l = std::max(Color.l, 0.35f);
+		const ColorRGBA PreviousColor = TextRender()->GetTextColor();
+		TextRender()->TextColor(color_cast<ColorRGBA>(Color).WithAlpha(Alpha));
+		TextRender()->Text(Center.x - CharacterSize.x / 2.0f, Center.y - CharacterSize.y / 2.0f, CharacterSize.y * 0.8f, "●");
+		TextRender()->TextColor(PreviousColor);
+		return;
+	}
+
 	const CAnimState *pIdleState = CAnimState::GetIdle();
 	vec2 OffsetToMid;
 	GetRenderTeeOffsetToRenderedTee(pIdleState, pInfo, OffsetToMid);

@@ -15,6 +15,7 @@
 #include <engine/input.h>
 #include <engine/keys.h>
 #include <engine/shared/config.h>
+#include <engine/terminal.h>
 
 #include <game/localization.h>
 
@@ -101,10 +102,34 @@ const float CUi::ms_FontmodHeight = 0.8f;
 
 CUi *CUIElementBase::ms_pUi = nullptr;
 
+void CUIElementBase::Init(CUi *pUI)
+{
+	ms_pUi = pUI;
+	CUIRect::SetCellSize(pUI->InTerminal() ? pUI->CellSize() : vec2(0.0f, 0.0f));
+}
+
 IClient *CUIElementBase::Client() const { return ms_pUi->Client(); }
 IGraphics *CUIElementBase::Graphics() const { return ms_pUi->Graphics(); }
 IInput *CUIElementBase::Input() const { return ms_pUi->Input(); }
 ITextRender *CUIElementBase::TextRender() const { return ms_pUi->TextRender(); }
+
+bool CUi::InTerminal() const
+{
+	return m_pTerminal->IsOpen() && !m_pTerminal->IsOffscreen();
+}
+
+bool CUi::ShowsDetails(float Size) const
+{
+	return Size >= 6.0f * TextRender()->GraphicsLineHeight();
+}
+
+vec2 CUi::SnapToCells(vec2 Position) const
+{
+	const vec2 TopLeft = Graphics()->GetScreen().m_TopLeft;
+	const vec2 CellSize = TextRender()->CharacterSize();
+	const vec2 Cell = (Position - TopLeft) / CellSize;
+	return TopLeft + vec2(std::round(Cell.x), std::round(Cell.y)) * CellSize;
+}
 
 void CUi::Init(IKernel *pKernel)
 {
@@ -112,6 +137,7 @@ void CUi::Init(IKernel *pKernel)
 	m_pGraphics = pKernel->RequestInterface<IGraphics>();
 	m_pInput = pKernel->RequestInterface<IInput>();
 	m_pTextRender = pKernel->RequestInterface<ITextRender>();
+	m_pTerminal = pKernel->RequestInterface<ITerminal>();
 	CUIRect::Init(m_pGraphics);
 	CLineInput::Init(m_pClient, m_pGraphics, m_pInput, m_pTextRender);
 	CUIElementBase::Init(this);
@@ -236,6 +262,14 @@ void CUi::Update()
 		}
 	}
 
+	if(Input()->MouseIsAbsolute() && Input()->NativeMousePos() != m_LastPointerPos && !CheckMouseLock())
+	{
+		m_LastPointerPos = Input()->NativeMousePos();
+		m_UpdatedMousePos = m_LastPointerPos;
+		m_KeyboardUsed = false;
+		m_PointerUsed = true;
+	}
+
 	m_MousePos = m_UpdatedMousePos * vec2(pScreen->w, pScreen->h) / WindowSize;
 	m_MouseDelta = m_UpdatedMouseDelta;
 	m_UpdatedMouseDelta = vec2(0.0f, 0.0f);
@@ -247,6 +281,7 @@ void CUi::Update()
 	if(m_pActiveItem)
 		m_pHotItem = m_pActiveItem;
 	m_pBecomingHotItem = nullptr;
+	UpdateFocus();
 	m_pHotScrollRegion = m_pBecomingHotScrollRegion;
 	m_pBecomingHotScrollRegion = nullptr;
 
@@ -287,7 +322,7 @@ void CUi::ConvertMouseMove(float *pX, float *pY, IInput::ECursorType CursorType)
 	switch(CursorType)
 	{
 	case IInput::CURSOR_MOUSE:
-		Factor = g_Config.m_UiMousesens / 100.0f;
+		Factor = Input()->MouseIsAbsolute() ? 1.0f : g_Config.m_UiMousesens / 100.0f;
 		break;
 	case IInput::CURSOR_JOYSTICK:
 		Factor = g_Config.m_UiControllerSens / 100.0f;
@@ -301,6 +336,17 @@ void CUi::ConvertMouseMove(float *pX, float *pY, IInput::ECursorType CursorType)
 
 	*pX *= Factor;
 	*pY *= Factor;
+}
+
+void CUi::MoveSelector(vec2 &Position, vec2 Movement, IInput::ECursorType CursorType, vec2 ScreenSize) const
+{
+	if(CursorType == IInput::CURSOR_MOUSE && Input()->MouseIsAbsolute())
+	{
+		Position = (Input()->NativeMousePos() / vec2(Graphics()->WindowWidth(), Graphics()->WindowHeight()) - vec2(0.5f, 0.5f)) * ScreenSize;
+		return;
+	}
+	ConvertMouseMove(&Movement.x, &Movement.y, CursorType);
+	Position += Movement;
 }
 
 void CUi::UpdateTouchState(CTouchState &State) const
@@ -393,6 +439,8 @@ void CUi::UpdateTouchState(CTouchState &State) const
 
 bool CUi::ConsumeHotkey(EHotkey Hotkey)
 {
+	if(!CanConsumeHotkey(Hotkey))
+		return false;
 	const bool Pressed = m_HotkeysPressed & Hotkey;
 	m_HotkeysPressed &= ~Hotkey;
 	return Pressed;
@@ -409,6 +457,9 @@ bool CUi::OnInput(const IInput::CEvent &Event)
 
 	if(Event.m_Flags & IInput::FLAG_PRESS)
 	{
+		if(OnFocusInput(Event))
+			return true;
+
 		unsigned LastHotkeysPressed = m_HotkeysPressed;
 		if(Event.m_Key == KEY_RETURN || Event.m_Key == KEY_KP_ENTER)
 			m_HotkeysPressed |= HOTKEY_ENTER;
@@ -454,6 +505,12 @@ float CUi::ButtonColorMul(const void *pId)
 
 const CUIRect *CUi::Screen()
 {
+	if(InTerminal())
+	{
+		m_Screen.h = m_pTerminal->Rows() * m_CellSize.y;
+		m_Screen.w = m_pTerminal->Columns() * m_CellSize.x;
+		return &m_Screen;
+	}
 	m_Screen.h = 600.0f;
 	m_Screen.w = Graphics()->ScreenAspect() * m_Screen.h;
 	return &m_Screen;
@@ -465,6 +522,11 @@ void CUi::MapScreen()
 
 	// x and y are supposed to be 0
 	Graphics()->MapScreenToSize(pScreen->w, pScreen->h);
+}
+
+float CUi::HudHeight()
+{
+	return InTerminal() ? Screen()->h / 3.0f : 300.0f;
 }
 
 float CUi::PixelSize()
@@ -526,6 +588,9 @@ void CUi::UpdateClipping()
 
 int CUi::DoButtonLogic(const void *pId, int Checked, const CUIRect *pRect, const unsigned Flags)
 {
+	if(Checked >= 0 && (Flags & BUTTONFLAG_ALL) != 0 && (Flags & BUTTONFLAG_NO_FOCUS) == 0)
+		AddFocusItem(pId, pRect, (Flags & BUTTONFLAG_TAB) == 0 ? EFocusKind::BUTTON : (Checked ? EFocusKind::ACTIVE_TAB : EFocusKind::INACTIVE_TAB));
+
 	int ReturnValue = 0;
 	const bool Inside = MouseHovered(pRect);
 
@@ -812,6 +877,16 @@ vec2 CUi::CalcAlignedCursorPos(const CUIRect *pRect, vec2 TextSize, int Align, c
 
 CLabelResult CUi::DoLabel(const CUIRect *pRect, const char *pText, float Size, int Align, const SLabelProperties &LabelProps) const
 {
+	const bool Wrapped = LabelProps.m_MaxWidth != -1.0f && !LabelProps.m_StopAtEnd && !LabelProps.m_EllipsisAtEnd;
+	if(InTerminal() && LabelProps.m_EnableWidthCheck && (LabelProps.m_MaxWidth == -1.0f || (Wrapped && pRect->h < 1.5f * m_CellSize.y)))
+	{
+		// The characters can't be smaller, so the text has to be cut
+		SLabelProperties CutLabelProps = LabelProps;
+		CutLabelProps.m_MaxWidth = Wrapped ? CUIRect::SnapWidth(LabelProps.m_MaxWidth) : pRect->w;
+		CutLabelProps.m_EllipsisAtEnd = !LabelProps.m_StopAtEnd;
+		return DoLabel(pRect, pText, Size, Align, CutLabelProps);
+	}
+
 	const int Flags = GetFlagsForLabelProperties(LabelProps, nullptr);
 	const SCursorAndBoundingBox TextBounds = CalcFontSizeCursorHeightAndBoundingBox(TextRender(), pText, Flags, Size, pRect->w, LabelProps);
 	const vec2 CursorPos = CalcAlignedCursorPos(pRect, TextBounds.m_TextSize, Align, TextBounds.m_LineCount == 1 ? &TextBounds.m_BiggestCharacterHeight : nullptr);
@@ -939,12 +1014,16 @@ CLabelResult CUi::DoLabel_AutoLineSize(const char *pText, float FontSize, int Al
 
 bool CUi::DoEditBox(CLineInput *pLineInput, const CUIRect *pRect, float FontSize, int Corners, const std::vector<STextColorSplit> &vColorSplits)
 {
+	AddFocusItem(pLineInput, pRect, EFocusKind::INPUT);
+
 	const bool Inside = MouseHovered(pRect);
 	const bool Active = m_pLastActiveItem == pLineInput;
 	const bool Changed = pLineInput->WasChanged();
 	const bool CursorChanged = pLineInput->WasCursorChanged();
 
-	const float VSpacing = 2.0f;
+	// The cursor is as wide as a character in a terminal
+	const float CursorWidth = InTerminal() ? m_CellSize.x : 0.0f;
+	const float VSpacing = InTerminal() && pRect->w >= 10.0f * m_CellSize.x ? m_CellSize.x : 2.0f;
 	CUIRect Textbox;
 	pRect->VMargin(VSpacing, &Textbox);
 
@@ -1020,8 +1099,11 @@ bool CUi::DoEditBox(CLineInput *pLineInput, const CUIRect *pRect, float FontSize
 	}
 
 	// Render
-	pRect->Draw(ms_LightButtonColorFunction.GetColor(Active, HotItem() == pLineInput), Corners, 3.0f);
-	ClipEnable(pRect);
+	if(InTerminal())
+		pRect->Draw(TerminalInputColor(Active, HotItem() == pLineInput), IGraphics::CORNER_NONE, 0.0f);
+	else
+		pRect->Draw(ms_LightButtonColorFunction.GetColor(Active, HotItem() == pLineInput), Corners, 3.0f);
+	ClipEnable(InTerminal() ? &Textbox : pRect);
 	Textbox.x -= ScrollOffset;
 	const STextBoundingBox BoundingBox = pLineInput->Render(&Textbox, FontSize, TEXTALIGN_ML, Changed || CursorChanged, -1.0f, 0.0f, vColorSplits);
 	ClipDisable();
@@ -1030,13 +1112,13 @@ bool CUi::DoEditBox(CLineInput *pLineInput, const CUIRect *pRect, float FontSize
 	if(Active && !JustGotActive && (Changed || CursorChanged || Input()->HasComposition()))
 	{
 		const float CaretPositionX = pLineInput->GetCaretPosition().x - Textbox.x - ScrollOffset - ScrollOffsetChange;
-		if(CaretPositionX > Textbox.w)
-			ScrollOffsetChange += CaretPositionX - Textbox.w;
+		if(CaretPositionX > Textbox.w - CursorWidth)
+			ScrollOffsetChange += CaretPositionX - (Textbox.w - CursorWidth);
 		else if(CaretPositionX < 0.0f)
 			ScrollOffsetChange += CaretPositionX;
 	}
 
-	DoSmoothScrollLogic(&ScrollOffset, &ScrollOffsetChange, Textbox.w, BoundingBox.m_W, true);
+	DoSmoothScrollLogic(&ScrollOffset, &ScrollOffsetChange, Textbox.w, BoundingBox.m_W + CursorWidth, true);
 
 	pLineInput->SetScrollOffset(ScrollOffset);
 	pLineInput->SetScrollOffsetChange(ScrollOffsetChange);
@@ -1051,11 +1133,23 @@ bool CUi::DoClearableEditBox(CLineInput *pLineInput, const CUIRect *pRect, float
 
 	bool ReturnValue = DoEditBox(pLineInput, &EditBox, FontSize, Corners & ~IGraphics::CORNER_R, vColorSplits);
 
-	ClearButton.Draw(ColorRGBA(1.0f, 1.0f, 1.0f, 0.33f * ButtonColorMul(pLineInput->GetClearButtonId())), Corners & ~IGraphics::CORNER_L, 3.0f);
+	if(InTerminal())
+	{
+		ClearButton.Draw(TerminalInputColor(m_pLastActiveItem == pLineInput, HotItem() == pLineInput), IGraphics::CORNER_NONE, 0.0f);
+		if(pLineInput->IsEmpty())
+			return ReturnValue;
+		TextRender()->TextColor(1.0f, 1.0f, 1.0f, HotItem() == pLineInput->GetClearButtonId() ? 1.0f : 0.5f);
+	}
+	else
+	{
+		ClearButton.Draw(ColorRGBA(1.0f, 1.0f, 1.0f, 0.33f * ButtonColorMul(pLineInput->GetClearButtonId())), Corners & ~IGraphics::CORNER_L, 3.0f);
+	}
 	TextRender()->SetRenderFlags(ETextRenderFlags::TEXT_RENDER_FLAG_ONLY_ADVANCE_WIDTH | ETextRenderFlags::TEXT_RENDER_FLAG_NO_X_BEARING | ETextRenderFlags::TEXT_RENDER_FLAG_NO_Y_BEARING | ETextRenderFlags::TEXT_RENDER_FLAG_NO_OVERSIZE);
 	DoLabel(&ClearButton, "×", ClearButton.h * CUi::ms_FontmodHeight * 0.8f, TEXTALIGN_MC);
 	TextRender()->SetRenderFlags(0);
-	if(DoButtonLogic(pLineInput->GetClearButtonId(), 0, &ClearButton, BUTTONFLAG_LEFT))
+	if(InTerminal())
+		TextRender()->TextColor(TextRender()->DefaultTextColor());
+	if(DoButtonLogic(pLineInput->GetClearButtonId(), 0, &ClearButton, BUTTONFLAG_LEFT | BUTTONFLAG_NO_FOCUS))
 	{
 		pLineInput->Clear();
 		SetActiveItem(pLineInput);
@@ -1075,17 +1169,31 @@ bool CUi::DoEditBox_Search(CLineInput *pLineInput, const CUIRect *pRect, float F
 	TextRender()->SetRenderFlags(0);
 	TextRender()->SetFontPreset(EFontPreset::DEFAULT_FONT);
 	QuickSearch.VSplitLeft(SearchWidth + 5.0f, nullptr, &QuickSearch);
-	if(HotkeyEnabled && Input()->ModifierIsPressed() && Input()->KeyPress(KEY_F))
+	const bool TerminalHotkey = InTerminal() && CLineInput::GetActiveInput() == nullptr && m_pTerminal->TypedCharacter() == '/';
+	if(HotkeyEnabled && ((Input()->ModifierIsPressed() && Input()->KeyPress(KEY_F)) || TerminalHotkey))
 	{
 		SetActiveItem(pLineInput);
 		pLineInput->SelectAll();
 	}
+	m_SearchVisible |= HotkeyEnabled;
 	pLineInput->SetEmptyText(Localize("Search"));
 	return DoClearableEditBox(pLineInput, &QuickSearch, FontSize);
 }
 
 int CUi::DoButton_Menu(CUIElement &UIElement, const CButtonContainer *pId, const std::function<const char *()> &GetTextLambda, const CUIRect *pRect, const SMenuButtonProperties &Props)
 {
+	if(InTerminal())
+	{
+		DrawTerminalButton(pRect, GetTextLambda(), Props.m_Color, Props.m_Checked > 0, HotItem() == pId, CheckActiveItem(pId), Props.m_ShowDropDownIcon ? TEXTALIGN_ML : TEXTALIGN_MC);
+		if(Props.m_ShowDropDownIcon)
+		{
+			CUIRect DropDownIcon;
+			pRect->VSplitRight(2.0f * m_CellSize.x, nullptr, &DropDownIcon);
+			DoLabel(&DropDownIcon, "▾", TerminalFontSize(false), TEXTALIGN_ML);
+		}
+		return DoButtonLogic(pId, Props.m_Checked, pRect, Props.m_Flags);
+	}
+
 	CUIRect Text = *pRect, DropDownIcon;
 	Text.HMargin(pRect->h >= 20.0f ? 2.0f : 1.0f, &Text);
 	Text.HMargin((Text.h * Props.m_FontFactor) / 2.0f, &Text);
@@ -1214,12 +1322,37 @@ void CUi::DrawButton_FontIcon(const char *pText, const CUIRect *pRect, ColorRGBA
 
 int CUi::DoButton_FontIcon(CButtonContainer *pButtonContainer, const char *pText, int Checked, const CUIRect *pRect, const unsigned Flags, int Corners, bool Enabled, const std::optional<ColorRGBA> ButtonColor)
 {
+	if(InTerminal())
+	{
+		TextRender()->TextColor(1.0f, 1.0f, 1.0f, Enabled ? 1.0f : 0.4f);
+		DrawTerminalButton(pRect, pText, ButtonColor.value_or(ColorRGBA(1.0f, 1.0f, 1.0f, 0.5f)), false, HotItem() == pButtonContainer, CheckActiveItem(pButtonContainer), TEXTALIGN_MC);
+		TextRender()->TextColor(TextRender()->DefaultTextColor());
+		return DoButtonLogic(pButtonContainer, Checked, pRect, Flags);
+	}
 	DrawButton_FontIcon(pText, pRect, ButtonColor.value_or(ColorRGBA(1.0f, 1.0f, 1.0f, (Checked ? 0.1f : 0.5f) * ButtonColorMul(pButtonContainer))), Corners, Enabled);
 	return DoButtonLogic(pButtonContainer, Checked, pRect, Flags);
 }
 
 int CUi::DoButton_PopupMenu(CButtonContainer *pButtonContainer, const char *pText, const CUIRect *pRect, float Size, int Align, float Padding, bool TransparentInactive, bool Enabled, const std::optional<ColorRGBA> ButtonColor)
 {
+	if(InTerminal())
+	{
+		const bool Hot = Enabled && HotItem() == pButtonContainer;
+		const bool Active = Enabled && CheckActiveItem(pButtonContainer);
+		TextRender()->TextColor(1.0f, 1.0f, 1.0f, Enabled ? 1.0f : 0.4f);
+		if(TransparentInactive && !Hot && !Active)
+		{
+			CUIRect Label;
+			pRect->VMargin((Align & TEXTALIGN_MASK_HORIZONTAL) == TEXTALIGN_CENTER ? 0.0f : m_CellSize.x, &Label);
+			DoLabel(&Label, pText, TerminalFontSize(false), Align);
+		}
+		else
+		{
+			DrawTerminalButton(pRect, pText, ButtonColor.value_or(ColorRGBA(1.0f, 1.0f, 1.0f, 0.5f)), false, Hot, Active, Align);
+		}
+		TextRender()->TextColor(TextRender()->DefaultTextColor());
+		return Enabled ? DoButtonLogic(pButtonContainer, 0, pRect, BUTTONFLAG_LEFT) : 0;
+	}
 	if(!TransparentInactive || CheckActiveItem(pButtonContainer) || HotItem() == pButtonContainer)
 		pRect->Draw(ButtonColor.value_or(Enabled ? ColorRGBA(1.0f, 1.0f, 1.0f, 0.5f * ButtonColorMul(pButtonContainer)) : ColorRGBA(0.0f, 0.0f, 0.0f, 0.4f)), IGraphics::CORNER_ALL, 3.0f);
 
@@ -1282,6 +1415,9 @@ SEditResult<int64_t> CUi::DoValueSelectorWithState(const void *pId, const CUIRec
 	}
 	else
 	{
+		AddFocusItem(pId, pRect, EFocusKind::VALUE);
+		Current = std::clamp(Current + ConsumeFocusAdjustment(pId) * Props.m_Step * (Input()->ShiftIsPressed() ? 10 : 1), Min, Max);
+
 		if(CheckActiveItem(pId))
 		{
 			dbg_assert(m_ActiveValueSelectorState.m_Button >= 0, "m_ActiveValueSelectorState.m_Button invalid");
@@ -1348,7 +1484,20 @@ SEditResult<int64_t> CUi::DoValueSelectorWithState(const void *pId, const CUIRec
 			else
 				str_format(aBuf, sizeof(aBuf), "%" PRId64, Current);
 		}
-		pRect->Draw(Props.m_Color, IGraphics::CORNER_ALL, 3.0f);
+		if(InTerminal())
+		{
+			const bool Hot = HotItem() == pId;
+			pRect->Draw(Hot ? SelectedItemColor(true) : TerminalInputColor(false, false), IGraphics::CORNER_NONE, 0.0f);
+			if(Hot && pRect->w >= (str_utf8_offset_bytes_to_chars(aBuf, str_length(aBuf)) + 4) * m_CellSize.x)
+			{
+				DoLabel(pRect, "◂", TerminalFontSize(false), TEXTALIGN_ML);
+				DoLabel(pRect, "▸", TerminalFontSize(false), TEXTALIGN_MR);
+			}
+		}
+		else
+		{
+			pRect->Draw(Props.m_Color, IGraphics::CORNER_ALL, 3.0f);
+		}
 		DoLabel(pRect, aBuf, 10.0f, TEXTALIGN_MC);
 	}
 
@@ -1380,7 +1529,10 @@ float CUi::DoScrollbarV(const void *pId, const CUIRect *pRect, float Current)
 
 	// layout
 	CUIRect Rail;
-	pRect->Margin(5.0f, &Rail);
+	if(InTerminal())
+		pRect->VSplitRight(m_CellSize.x, nullptr, &Rail);
+	else
+		pRect->Margin(5.0f, &Rail);
 
 	CUIRect Handle;
 	Rail.HSplitTop(std::clamp(33.0f, Rail.w, Rail.h / 3.0f), &Handle, nullptr);
@@ -1447,6 +1599,12 @@ float CUi::DoScrollbarV(const void *pId, const CUIRect *pRect, float Current)
 	}
 
 	// render
+	if(InTerminal())
+	{
+		Rail.Draw(ColorRGBA(1.0f, 1.0f, 1.0f, 0.08f), IGraphics::CORNER_NONE, 0.0f);
+		Graphics()->DrawRect(Handle.x, Handle.y, Handle.w, Handle.h, CheckActiveItem(pId) || HotItem() == pId ? AccentColor() : ColorRGBA(1.0f, 1.0f, 1.0f, 0.4f), IGraphics::CORNER_NONE, 0.0f);
+		return ReturnValue;
+	}
 	Rail.Draw(ColorRGBA(1.0f, 1.0f, 1.0f, 0.25f), IGraphics::CORNER_ALL, Rail.w / 2.0f);
 	Handle.Draw(ms_ScrollBarColorFunction.GetColor(CheckActiveItem(pId), HotItem() == pId), IGraphics::CORNER_ALL, Handle.w / 2.0f);
 
@@ -1455,7 +1613,8 @@ float CUi::DoScrollbarV(const void *pId, const CUIRect *pRect, float Current)
 
 float CUi::DoScrollbarH(const void *pId, const CUIRect *pRect, float Current, const ColorRGBA *pColorInner)
 {
-	Current = std::clamp(Current, 0.0f, 1.0f);
+	AddFocusItem(pId, pRect, EFocusKind::SLIDER);
+	Current = std::clamp(Current + ConsumeFocusAdjustment(pId) * (Input()->ShiftIsPressed() ? 0.01f : 0.05f), 0.0f, 1.0f);
 
 	// layout
 	CUIRect Rail;
@@ -1465,7 +1624,7 @@ float CUi::DoScrollbarH(const void *pId, const CUIRect *pRect, float Current, co
 		pRect->HMargin(5.0f, &Rail);
 
 	CUIRect Handle;
-	Rail.VSplitLeft(pColorInner ? 8.0f : std::clamp(33.0f, Rail.h, Rail.w / 3.0f), &Handle, nullptr);
+	Rail.VSplitLeft(pColorInner ? 8.0f : (InTerminal() ? m_CellSize.x : std::clamp(33.0f, Rail.h, Rail.w / 3.0f)), &Handle, nullptr);
 	Handle.x += (Rail.w - Handle.w) * Current;
 
 	CUIRect HandleArea = Handle;
@@ -1547,7 +1706,21 @@ float CUi::DoScrollbarH(const void *pId, const CUIRect *pRect, float Current, co
 
 	// render
 	const ColorRGBA HandleColor = ms_ScrollBarColorFunction.GetColor(CheckActiveItem(pId), HotItem() == pId);
-	if(pColorInner)
+	if(InTerminal())
+	{
+		if(pColorInner)
+		{
+			CUIRect Slider = Rail;
+			Slider.x = Rail.x + CUIRect::SnapWidth((Rail.w - m_CellSize.x) * Current);
+			Slider.w = m_CellSize.x;
+			DoLabel(&Slider, "◆", TerminalFontSize(HotItem() == pId), TEXTALIGN_MC);
+		}
+		else
+		{
+			DrawTerminalSlider(&Rail, Current, CheckActiveItem(pId) || HotItem() == pId);
+		}
+	}
+	else if(pColorInner)
 	{
 		CUIRect Slider;
 		Handle.VMargin(-2.0f, &Slider);
@@ -1567,6 +1740,9 @@ float CUi::DoScrollbarH(const void *pId, const CUIRect *pRect, float Current, co
 
 bool CUi::DoScrollbarOption(const void *pId, int *pOption, const CUIRect *pRect, const char *pStr, int Min, int Max, const IScrollbarScale *pScale, unsigned Flags, const char *pSuffix)
 {
+	if(InTerminal())
+		return DoTerminalScrollbarOption(pId, pOption, pRect, pStr, Min, Max, pScale, Flags, pSuffix);
+
 	const bool Infinite = Flags & CUi::SCROLLBAR_OPTION_INFINITE;
 	const bool NoClampValue = Flags & CUi::SCROLLBAR_OPTION_NOCLAMPVALUE;
 	const bool MultiLine = Flags & CUi::SCROLLBAR_OPTION_MULTILINE;
@@ -1627,8 +1803,15 @@ bool CUi::DoScrollbarOption(const void *pId, int *pOption, const CUIRect *pRect,
 	return false;
 }
 
-void CUi::RenderProgressBar(CUIRect ProgressBar, float Progress)
+void CUi::RenderProgressBar(CUIRect ProgressBar, float Progress) const
 {
+	if(InTerminal())
+	{
+		ProgressBar.Draw(ColorRGBA(1.0f, 1.0f, 1.0f, 0.12f), IGraphics::CORNER_NONE, 0.0f);
+		Graphics()->DrawRect(ProgressBar.x, ProgressBar.y, ProgressBar.w * Progress, ProgressBar.h, AccentColor(), IGraphics::CORNER_NONE, 0.0f);
+		return;
+	}
+
 	const float Rounding = std::min(5.0f, ProgressBar.h / 2.0f);
 	ProgressBar.Draw(ColorRGBA(1.0f, 1.0f, 1.0f, 0.25f), IGraphics::CORNER_ALL, Rounding);
 	ProgressBar.w = std::max(ProgressBar.w * Progress, 2 * Rounding);
@@ -1744,6 +1927,18 @@ void CUi::RenderTime(CUIRect TimeRect, float FontSize, int Seconds, bool NotFini
 
 void CUi::RenderProgressSpinner(vec2 Center, float OuterRadius, const SProgressSpinnerProperties &Props) const
 {
+	if(InTerminal() && OuterRadius < 40.0f)
+	{
+		static constexpr const char *SPINNER_FRAMES[] = {"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"};
+		const float Progress = Props.m_Progress < 0.0f ? m_ProgressSpinnerOffset : Props.m_Progress;
+		const char *pFrame = SPINNER_FRAMES[std::clamp((int)(Progress * std::size(SPINNER_FRAMES)), 0, (int)std::size(SPINNER_FRAMES) - 1)];
+		const ColorRGBA PreviousColor = TextRender()->GetTextColor();
+		TextRender()->TextColor(Props.m_Color);
+		TextRender()->Text(CUIRect::SnapWidth(Center.x - m_CellSize.x / 2.0f), CUIRect::SnapHeight(Center.y - m_CellSize.y / 2.0f), TerminalFontSize(false), pFrame);
+		TextRender()->TextColor(PreviousColor);
+		return;
+	}
+
 	Graphics()->TextureClear();
 	Graphics()->QuadsBegin();
 

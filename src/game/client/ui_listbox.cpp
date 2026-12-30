@@ -74,22 +74,25 @@ void CListBox::DoStart(float RowHeight, int NumItems, int ItemsPerRow, int RowsP
 	m_ListBoxNewSelected = SelectedIndex;
 	m_ListBoxNewSelOffset = 0;
 	m_ListBoxItemIndex = 0;
-	m_ListBoxRowHeight = RowHeight;
+	m_ListBoxRowHeight = CUIRect::SnapHeight(RowHeight);
 	m_ListBoxNumItems = NumItems;
 	m_ListBoxItemsPerRow = ItemsPerRow;
 	m_ListBoxItemActivated = false;
 	m_ListBoxItemSelected = false;
 
+	if(m_Active)
+		Ui()->AddFocusItem(this, &View, CUi::EFocusKind::LIST);
+
 	// handle input
-	if(m_Active && !Input()->ModifierIsPressed() && !Input()->ShiftIsPressed() && !Input()->AltIsPressed())
+	if(m_Active && Ui()->ListHasFocus(this) && !Input()->ModifierIsPressed() && !Input()->ShiftIsPressed() && !Input()->AltIsPressed())
 	{
 		if(Ui()->ConsumeHotkey(CUi::HOTKEY_DOWN))
 			m_ListBoxNewSelOffset += m_ListBoxItemsPerRow;
 		else if(Ui()->ConsumeHotkey(CUi::HOTKEY_UP))
 			m_ListBoxNewSelOffset -= m_ListBoxItemsPerRow;
-		else if(Ui()->ConsumeHotkey(CUi::HOTKEY_RIGHT) && m_ListBoxItemsPerRow > 1)
+		else if(m_ListBoxItemsPerRow > 1 && Ui()->ConsumeHotkey(CUi::HOTKEY_RIGHT))
 			m_ListBoxNewSelOffset += 1;
-		else if(Ui()->ConsumeHotkey(CUi::HOTKEY_LEFT) && m_ListBoxItemsPerRow > 1)
+		else if(m_ListBoxItemsPerRow > 1 && Ui()->ConsumeHotkey(CUi::HOTKEY_LEFT))
 			m_ListBoxNewSelOffset -= 1;
 		else if(Ui()->ConsumeHotkey(CUi::HOTKEY_PAGE_UP))
 			m_ListBoxNewSelOffset = -ItemsPerRow * RowsPerScroll * 4;
@@ -146,9 +149,10 @@ CListboxItem CListBox::DoNextItem(const void *pId, bool Selected, float CornerRa
 	}
 
 	CListboxItem Item = DoNextRow();
-	const int ItemClicked = Item.m_Visible ? Ui()->DoButtonLogic(pId, 0, &Item.m_Rect, BUTTONFLAG_LEFT) : 0;
+	const int ItemClicked = Item.m_Visible ? Ui()->DoButtonLogic(pId, 0, &Item.m_Rect, BUTTONFLAG_LEFT | BUTTONFLAG_NO_FOCUS) : 0;
 	if(ItemClicked)
 	{
+		Ui()->SetFocusList(this);
 		m_ListBoxNewSelected = ThisItemIndex;
 		m_ListBoxItemSelected = true;
 		m_Active = true;
@@ -166,11 +170,20 @@ CListboxItem CListBox::DoNextItem(const void *pId, bool Selected, float CornerRa
 			}
 		}
 
-		Item.m_Rect.Draw(ColorRGBA(1.0f, 1.0f, 1.0f, m_Active ? 0.5f : 0.33f), IGraphics::CORNER_ALL, CornerRadius);
+		if(Ui()->InTerminal())
+		{
+			const CUi::EFocusKind FocusKind = Ui()->FocusKind().value_or(CUi::EFocusKind::LIST);
+			const bool Focused = m_Active && Ui()->ListHasFocus(this) && (FocusKind == CUi::EFocusKind::LIST || FocusKind == CUi::EFocusKind::INPUT);
+			Item.m_Rect.Draw(Ui()->SelectedItemColor(Focused), IGraphics::CORNER_NONE, 0.0f);
+		}
+		else
+		{
+			Item.m_Rect.Draw(ColorRGBA(1.0f, 1.0f, 1.0f, m_Active ? 0.5f : 0.33f), IGraphics::CORNER_ALL, CornerRadius);
+		}
 	}
 	if(Ui()->HotItem() == pId && !m_ScrollRegion.Animating())
 	{
-		Item.m_Rect.Draw(ColorRGBA(1.0f, 1.0f, 1.0f, 0.33f), IGraphics::CORNER_ALL, CornerRadius);
+		Item.m_Rect.Draw(ColorRGBA(1.0f, 1.0f, 1.0f, Ui()->InTerminal() ? 0.1f : 0.33f), IGraphics::CORNER_ALL, CornerRadius);
 	}
 
 	return Item;

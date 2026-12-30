@@ -715,6 +715,7 @@ public:
 
 	const CTuningParams *GetTuning(int i) const { return &m_aTuningList[i]; }
 	ColorRGBA GetDDTeamColor(int DDTeam, float Lightness = 0.5f) const;
+	static const char *WeaponName(int Weapon);
 	void FormatClientId(int ClientId, char (&aClientId)[16], EClientIdFormat Format) const;
 
 	CGameWorld m_GameWorld;
@@ -942,6 +943,7 @@ private:
 	void UpdateLocalTuning();
 	void UpdatePrediction();
 	void UpdateSpectatorCursor();
+	void UpdateTerminal();
 	void UpdateRenderedCharacters();
 	void HandlePredictedEvents(int Tick);
 
@@ -953,6 +955,7 @@ private:
 	vec2 GetSmoothPos(int ClientId);
 
 	int m_IsDummySwapping;
+	bool m_PointerUsed = false; // the mouse was used after the controller, only set if the mouse is absolute
 	CCharOrder m_CharOrder;
 	int m_aSwitchStateTeam[NUM_DUMMIES];
 

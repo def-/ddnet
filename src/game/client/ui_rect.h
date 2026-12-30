@@ -11,11 +11,24 @@ class IGraphics;
 class CUIRect
 {
 	static IGraphics *ms_pGraphics;
+	static vec2 ms_CellSize; // size of a character in the terminal, zero if there are no characters to align to
+
+	CUIRect Snapped() const;
 
 public:
 	static void Init(IGraphics *pGraphics) { ms_pGraphics = pGraphics; }
+	static void SetCellSize(vec2 CellSize) { ms_CellSize = CellSize; }
 
 	float x, y, w, h;
+
+	/**
+	 * Rounds to a multiple of the width of a character if the UI is rendered in a terminal.
+	 */
+	static float SnapWidth(float Width);
+	/**
+	 * Rounds to a multiple of the height of a character if the UI is rendered in a terminal.
+	 */
+	static float SnapHeight(float Height);
 
 	/**
 	 * Splits 2 CUIRect inside *this* CUIRect horizontally. You can pass null pointers.

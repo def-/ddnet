@@ -12,6 +12,7 @@
 
 #include <chrono>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -19,6 +20,7 @@ class CScrollRegion;
 class IClient;
 class IGraphics;
 class IKernel;
+class ITerminal;
 class CTooltip;
 
 enum class EEditState
@@ -236,6 +238,10 @@ enum EButtonFlags : unsigned
 	BUTTONFLAG_LEFT = 1 << 0,
 	BUTTONFLAG_RIGHT = 1 << 1,
 	BUTTONFLAG_MIDDLE = 1 << 2,
+	// The button is not reachable with the keyboard
+	BUTTONFLAG_NO_FOCUS = 1 << 3,
+	// The button is part of a row or column of tabs, the checked one is active
+	BUTTONFLAG_TAB = 1 << 4,
 
 	BUTTONFLAG_ALL = BUTTONFLAG_LEFT | BUTTONFLAG_RIGHT | BUTTONFLAG_MIDDLE,
 };
@@ -260,7 +266,7 @@ private:
 	static CUi *ms_pUi;
 
 public:
-	static void Init(CUi *pUI) { ms_pUi = pUI; }
+	static void Init(CUi *pUI);
 
 	IClient *Client() const;
 	IGraphics *Graphics() const;
@@ -394,6 +400,17 @@ public:
 		vec2 m_ScrollAmount = vec2(0.0f, 0.0f);
 	};
 
+	enum class EFocusKind
+	{
+		BUTTON,
+		ACTIVE_TAB,
+		INACTIVE_TAB, // only reachable with the arrow keys from the other tabs
+		INPUT,
+		LIST, // handles the navigation keys itself
+		SLIDER,
+		VALUE,
+	};
+
 private:
 	bool m_Enabled;
 
@@ -432,6 +449,7 @@ private:
 	CValueSelectorState m_ActiveValueSelectorState;
 
 	vec2 m_UpdatedMousePos = vec2(0.0f, 0.0f); // in window screen space
+	vec2 m_LastPointerPos = vec2(0.0f, 0.0f); // in window screen space
 	vec2 m_UpdatedMouseDelta = vec2(0.0f, 0.0f); // in window screen space
 	vec2 m_MousePos = vec2(0.0f, 0.0f); // in gui space
 	vec2 m_MouseDelta = vec2(0.0f, 0.0f); // in gui space
@@ -444,6 +462,45 @@ private:
 	const void *m_pMouseLockId = nullptr;
 
 	unsigned m_HotkeysPressed = 0;
+
+	// Keyboard navigation for terminals. The focused item behaves as if the mouse was above it.
+	class CFocusItem
+	{
+	public:
+		const void *m_pId;
+		CUIRect m_Rect;
+		CUIRect m_ClipArea;
+		EFocusKind m_Kind;
+		size_t m_Layer; // number of popup menus which are open below the item
+		CScrollRegion *m_pScrollRegion;
+	};
+	bool m_KeyboardNavigation = false;
+	bool m_KeyboardUsed = false;
+	bool m_PointerUsed = false;
+	bool m_FocusMoved = false;
+	bool m_SearchVisible = false;
+	std::vector<CFocusItem> m_vFocusItems;
+	std::vector<CFocusItem> m_vNextFocusItems;
+	const void *m_pFocusItem = nullptr;
+	const void *m_pRequestedFocusItem = nullptr;
+	const void *m_pDefaultFocusItem = nullptr;
+	CUIRect m_FocusRect = {0.0f, 0.0f, 0.0f, 0.0f};
+	std::vector<const void *> m_vpLowerFocusItems; // focused items below the popup menus
+	size_t m_FocusLayer = 0;
+	float m_PopupContentBottom = 0.0f;
+	std::vector<CScrollRegion *> m_vpScrollRegions;
+	char m_aLabelTooltip[256] = "";
+	int m_FocusClickButton = -1;
+
+	const CFocusItem *FindFocusItem(const void *pId) const;
+	const CFocusItem *FocusItem() const;
+	void SetFocusItem(const CFocusItem &Item);
+	const CFocusItem *NextTabStop(int Direction) const;
+	const CFocusItem *NearestFocusItem(ivec2 Direction) const;
+	const CFocusItem *NextFocusItem(unsigned Hotkeys);
+	void UpdateFocus();
+	bool CanConsumeHotkey(unsigned Hotkey) const;
+	bool OnFocusInput(const IInput::CEvent &Event);
 
 	enum class EBackButtonOp
 	{
@@ -461,6 +518,7 @@ private:
 	std::function<void()> m_OnBackButtonPressedFunction;
 
 	CUIRect m_Screen;
+	vec2 m_CellSize = vec2(10.0f, 20.0f); // most lines of the menus are 20 units high
 
 	std::vector<CUIRect> m_vClips;
 	void UpdateClipping();
@@ -487,6 +545,7 @@ private:
 	IGraphics *m_pGraphics;
 	IInput *m_pInput;
 	ITextRender *m_pTextRender;
+	ITerminal *m_pTerminal;
 
 	std::vector<CUIElement *> m_vpOwnUIElements; // ui elements maintained by CUi class
 	std::vector<CUIElement *> m_vpUIElements;
@@ -500,12 +559,25 @@ public:
 	static const CScrollBarColorFunction ms_ScrollBarColorFunction;
 
 	static const float ms_FontmodHeight;
+	static constexpr ColorRGBA TERMINAL_POPUP_COLOR = ColorRGBA(0.05f, 0.06f, 0.1f, 0.96f);
+	static constexpr ColorRGBA TERMINAL_PANEL_COLOR = ColorRGBA(0.03f, 0.045f, 0.09f, 0.82f);
+	static constexpr ColorRGBA TERMINAL_HUD_COLOR = ColorRGBA(0.0f, 0.0f, 0.0f, 0.6f);
 
 	void Init(IKernel *pKernel);
 	IClient *Client() const { return m_pClient; }
 	IGraphics *Graphics() const { return m_pGraphics; }
 	IInput *Input() const { return m_pInput; }
 	ITextRender *TextRender() const { return m_pTextRender; }
+	ITerminal *Terminal() const { return m_pTerminal; }
+
+	/**
+	 * Returns whether the UI is rendered in a terminal. All rects are aligned to the characters then.
+	 */
+	bool InTerminal() const;
+	// Returns false if an image with this size in the current mapping only covers a few cells of the terminal
+	bool ShowsDetails(float Size) const;
+	// Moves the position in the current mapping to the closest corner of a cell
+	vec2 SnapToCells(vec2 Position) const;
 
 	CUi();
 	~CUi();
@@ -603,11 +675,12 @@ public:
 	bool MouseInsideClip() const { return !IsClipped() || MouseInside(ClipArea()); }
 	bool MouseHovered(const CUIRect *pRect) const { return MouseInside(pRect) && MouseInsideClip(); }
 	void ConvertMouseMove(float *pX, float *pY, IInput::ECursorType CursorType) const;
+	void MoveSelector(vec2 &Position, vec2 Movement, IInput::ECursorType CursorType, vec2 ScreenSize) const;
 	void UpdateTouchState(CTouchState &State) const;
 	void SetMouseSlow(bool MouseSlow) { m_MouseSlow = MouseSlow; }
 
 	bool ConsumeHotkey(EHotkey Hotkey);
-	void ClearHotkeys() { m_HotkeysPressed = 0; }
+	void ClearHotkeys();
 	bool OnInput(const IInput::CEvent &Event);
 
 	constexpr float ButtonColorMulActive() const { return 0.5f; }
@@ -617,6 +690,7 @@ public:
 
 	const CUIRect *Screen();
 	void MapScreen();
+	float HudHeight(); // height of the screen for everything in front of the game
 	float PixelSize();
 
 	void ClipEnable(const CUIRect *pRect);
@@ -714,13 +788,70 @@ public:
 	bool DoScrollbarOption(const void *pId, int *pOption, const CUIRect *pRect, const char *pStr, int Min, int Max, const IScrollbarScale *pScale = &ms_LinearScrollbarScale, unsigned Flags = 0u, const char *pSuffix = "");
 
 	// progress bar
-	void RenderProgressBar(CUIRect ProgressBar, float Progress);
+	void RenderProgressBar(CUIRect ProgressBar, float Progress) const;
 
 	// render time with hundredths or thousands aligned to the right of the UIRect
 	void RenderTime(CUIRect TimeRect, float FontSize, int Seconds, bool NotFinished, int Millis, bool TrueMilliseconds, CCachedText &SecondsText, CCachedText &MillisText, ColorRGBA Color) const;
 
 	// progress spinner
 	void RenderProgressSpinner(vec2 Center, float OuterRadius, const SProgressSpinnerProperties &Props = {}) const;
+
+	// found in ui_terminal.cpp
+	void SetKeyboardNavigation(bool Enabled) { m_KeyboardNavigation = Enabled && InTerminal(); }
+	void SetCellSize(vec2 CellSize) { m_CellSize = CellSize; }
+	vec2 CellSize() const { return m_CellSize; }
+	// Text with at least the height of a character is bold
+	float TerminalFontSize(bool Bold) const { return m_CellSize.y * (Bold ? 1.0f : 0.8f); }
+	// Whether the keyboard was used last instead of the mouse
+	bool KeyboardUsed() const { return m_KeyboardUsed; }
+	// Whether a search input was rendered in this frame
+	bool SearchVisible() const { return m_SearchVisible; }
+	void AddFocusItem(const void *pId, const CUIRect *pRect, EFocusKind Kind);
+	// Selects the item that has the focus if nothing else has it, the first navigation key also starts there
+	void SetDefaultFocusItem(const void *pId);
+	// Selects the item at the end of the frame if the keyboard is used
+	void RequestFocusItem(const void *pId) { m_pRequestedFocusItem = pId; }
+	bool HasNewFocus(const void *pId) const { return m_FocusMoved && m_KeyboardUsed && m_pFocusItem == pId; }
+	// Remembers the list that was clicked last
+	void SetFocusList(const void *pId) { m_pFocusItem = pId; }
+	void LeaveInput();
+	// Only tab moves the focus in this frame, the other navigation keys are used by the page itself
+	void DiscardNavigationKeys();
+	std::optional<EFocusKind> FocusKind() const;
+	bool ListHasFocus(const void *pId) const;
+	// Returns -1, 0 or 1 depending on which arrow key was pressed while the item had the focus
+	int ConsumeFocusAdjustment(const void *pId);
+	void BeginFocusScrollRegion(CScrollRegion *pScrollRegion) { m_vpScrollRegions.push_back(pScrollRegion); }
+	void EndFocusScrollRegion() { m_vpScrollRegions.pop_back(); }
+
+	ColorRGBA HighlightedTextColor() const;
+	ColorRGBA AccentColor() const;
+	ColorRGBA SelectedItemColor(bool Focused) const;
+	ColorRGBA HotRowColor() const;
+	ColorRGBA TerminalInputColor(bool Active, bool Hot) const;
+	ColorRGBA TerminalButtonColor(ColorRGBA Color, bool Checked, bool Hot, bool Active) const;
+	void DrawTerminalButton(const CUIRect *pRect, const char *pText, ColorRGBA Color, bool Checked, bool Hot, bool Active, int Align) const;
+	// The optional title and info are part of the upper line
+	void DrawTerminalFrame(const CUIRect *pRect, ColorRGBA BackgroundColor, ColorRGBA LineColor, const char *pTitle, const char *pInfo) const;
+	class CTerminalHint
+	{
+	public:
+		std::string m_Key;
+		const char *m_pText;
+		ColorRGBA m_TextColor = ColorRGBA(1.0f, 1.0f, 1.0f, 0.6f);
+	};
+	// Returns the part of the rect that is covered by the hints
+	CUIRect DrawTerminalHints(CUIRect Rect, const std::vector<CTerminalHint> &vHints, int Align) const;
+	static CUIRect TerminalPopupRect(const CUIRect &Screen, vec2 Size);
+	// Frame with a text in the upper part of the screen, the hints are part of the lower line
+	void DrawTerminalMessage(const char *pTitle, const char *pText, ColorRGBA LineColor, const std::vector<CTerminalHint> &vHints);
+	// Key of the bind with a readable name for hints, empty if nothing is bound
+	std::string TerminalKeyName(const char *pKey) const;
+	// The tooltip of the widget has the whole text if it does not fit into the label
+	void DoTerminalLabel(const void *pId, const CUIRect *pWidget, const CUIRect *pLabel, const char *pText);
+	void DrawTerminalSlider(const CUIRect *pRect, float Position, bool Hot) const;
+	void DrawTerminalLine(const CUIRect *pRect, float Progress) const;
+	bool DoTerminalScrollbarOption(const void *pId, int *pOption, const CUIRect *pRect, const char *pStr, int Min, int Max, const IScrollbarScale *pScale, unsigned Flags, const char *pSuffix);
 
 	// virtual back button
 	void DoBackButton();
@@ -797,6 +928,7 @@ public:
 		float m_Width;
 		float m_AlignmentHeight;
 		bool m_TransparentButtons;
+		int m_FocusIndex; // entry that is selected first when the keyboard is used
 
 		SSelectionPopupContext();
 		void Reset();

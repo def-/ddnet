@@ -67,6 +67,7 @@
 #include <engine/shared/csv.h>
 #include <engine/sound.h>
 #include <engine/storage.h>
+#include <engine/terminal.h>
 #include <engine/textrender.h>
 #include <engine/updater.h>
 
@@ -457,6 +458,10 @@ void CGameClient::OnUpdate()
 	float x = 0.0f, y = 0.0f;
 	IInput::ECursorType CursorType = Input()->CursorRelative(&x, &y);
 	if(CursorType != IInput::CURSOR_NONE)
+		m_PointerUsed = CursorType == IInput::CURSOR_MOUSE && Input()->MouseIsAbsolute();
+	else if(m_PointerUsed)
+		CursorType = IInput::CURSOR_MOUSE; // the target below the pointer moves even if the pointer does not
+	if(CursorType != IInput::CURSOR_NONE)
 	{
 		for(auto &pComponent : m_vpInput)
 		{
@@ -768,6 +773,8 @@ void CGameClient::UpdatePositions()
 
 void CGameClient::OnRender()
 {
+	CUIElementBase::Init(Ui()); // screenshots and videos of terminals start after the update and have another layout
+
 	const ColorRGBA ClearColor = color_cast<ColorRGBA>(ColorHSLA(g_Config.m_ClOverlayEntities ? g_Config.m_ClBackgroundEntitiesColor : g_Config.m_ClBackgroundColor));
 	Graphics()->Clear(ClearColor.r, ClearColor.g, ClearColor.b);
 
@@ -796,6 +803,7 @@ void CGameClient::OnRender()
 	m_Camera.UpdateCamera();
 
 	UpdateSpectatorCursor();
+	UpdateTerminal();
 
 	// render all systems
 	for(auto &pComponent : m_vpAll)
@@ -1011,6 +1019,12 @@ ColorRGBA CGameClient::GetDDTeamColor(int DDTeam, float Lightness) const
 	// The first DDTeam (team 1) gets angle 0°, i.e. red hue.
 	const float Hue = std::fmod((DDTeam - 1) * normalized_golden_angle, 1.0f);
 	return color_cast<ColorRGBA>(ColorHSLA(Hue, 1.0f, Lightness));
+}
+
+const char *CGameClient::WeaponName(int Weapon)
+{
+	const char *const apWeaponNames[NUM_WEAPONS] = {Localize("Hammer"), Localize("Pistol"), Localize("Shotgun"), Localize("Grenade"), Localize("Laser"), Localize("Ninja")};
+	return apWeaponNames[Weapon];
 }
 
 void CGameClient::FormatClientId(int ClientId, char (&aClientId)[16], EClientIdFormat Format) const
@@ -3615,6 +3629,20 @@ void CGameClient::UpdatePrediction()
 		m_GameWorld.NetObjAdd(EntData.m_Item.m_Id, EntData.m_Item.m_Type, EntData.m_Item.m_pData, EntData.m_pDataEx);
 
 	m_GameWorld.NetObjEnd();
+}
+
+void CGameClient::UpdateTerminal()
+{
+	if(!Ui()->Terminal()->IsOpen())
+		return;
+
+	char aTitle[MAX_MAP_LENGTH + 16] = "DDNet";
+	if(Client()->State() == IClient::STATE_ONLINE || Client()->State() == IClient::STATE_DEMOPLAYBACK)
+		str_format(aTitle, sizeof(aTitle), "%s - DDNet", Map()->BaseName());
+	Ui()->Terminal()->SetTitle(aTitle);
+
+	const bool Aiming = Client()->State() == IClient::STATE_ONLINE && !m_Menus.IsActive() && !m_GameConsole.IsActive();
+	Ui()->Terminal()->SetPointer(Aiming ? ETerminalPointer::CROSSHAIR : ETerminalPointer::DEFAULT);
 }
 
 void CGameClient::UpdateSpectatorCursor()

@@ -83,23 +83,25 @@ void CTooltips::OnRender()
 		constexpr float SecondsFadeIn = 0.25f;
 		const float AlphaFactor = SecondsSinceActivation < SecondsBeforeFadeIn + SecondsFadeIn ? (SecondsSinceActivation - SecondsBeforeFadeIn) / SecondsFadeIn : 1.0f;
 
-		constexpr float Margin = 5.0f;
-		constexpr float Padding = 5.0f;
+		// The frame is made of characters in a terminal
+		const bool InTerminal = Ui()->InTerminal();
+		const float Margin = InTerminal ? 0.0f : 5.0f;
+		const vec2 Padding = InTerminal ? vec2(20.0f, 20.0f) : vec2(5.0f, 5.0f);
 
 		const CUIRect *pScreen = Ui()->Screen();
 		// The x-bearing might not be applied without a width, causing 1 px offset
-		const float LineWidth = Tooltip.m_Truncated && Tooltip.m_WidthHint <= 0.0f ? pScreen->w - 4 * Margin : Tooltip.m_WidthHint;
+		const float LineWidth = InTerminal ? std::min(pScreen->w - 2 * Padding.x, 600.0f) : (Tooltip.m_Truncated && Tooltip.m_WidthHint <= 0.0f ? pScreen->w - 4 * Margin : Tooltip.m_WidthHint);
 
 		const STextBoundingBox BoundingBox = TextRender()->TextBoundingBox(Tooltip.m_FontSize, Tooltip.m_pText, -1, LineWidth);
 		CUIRect Rect;
-		Rect.w = BoundingBox.m_W + 2 * Padding;
-		Rect.h = BoundingBox.m_H + 2 * Padding;
+		Rect.w = BoundingBox.m_W + 2 * Padding.x;
+		Rect.h = BoundingBox.m_H + 2 * Padding.y;
 
 		Rect.w = std::min(Rect.w, pScreen->w - 2 * Margin);
 		Rect.h = std::min(Rect.h, pScreen->h - 2 * Margin);
 
 		// On top of the current Rect
-		if(Tooltip.m_Truncated && Tooltip.m_Rect.x + Rect.w < pScreen->w && Tooltip.m_Rect.y + Rect.h < pScreen->h)
+		if(Tooltip.m_Truncated && !InTerminal && Tooltip.m_Rect.x + Rect.w < pScreen->w && Tooltip.m_Rect.y + Rect.h < pScreen->h)
 		{
 			Rect.x = Tooltip.m_Rect.x;
 			Rect.y = Tooltip.m_Rect.y;
@@ -108,7 +110,7 @@ void CTooltips::OnRender()
 			Rect.y += (Tooltip.m_Rect.h - Rect.h) / 2.0f;
 			Rect.x -= Margin;
 		}
-		else if(Tooltip.m_Truncated)
+		else if(Tooltip.m_Truncated && !InTerminal)
 		{
 			// the tooltip wants to go offscreen, move it to the left until it matches
 			float OffscreenRight = std::max(Tooltip.m_Rect.x + Rect.w - pScreen->w, 0.0f);
@@ -148,7 +150,16 @@ void CTooltips::OnRender()
 			Rect.y = std::clamp(Ui()->MouseY() - Rect.h / 2.0f, Margin, pScreen->h - Rect.h - Margin);
 		}
 
-		Rect.Draw(ColorRGBA(0.2f, 0.2f, 0.2f, 0.8f * AlphaFactor), IGraphics::CORNER_ALL, Padding);
+		if(InTerminal)
+		{
+			Rect.x = CUIRect::SnapWidth(Rect.x);
+			Rect.y = CUIRect::SnapHeight(Rect.y);
+			Ui()->DrawTerminalFrame(&Rect, CUi::TERMINAL_POPUP_COLOR.WithMultipliedAlpha(AlphaFactor), Ui()->AccentColor().WithMultipliedAlpha(AlphaFactor), nullptr, nullptr);
+		}
+		else
+		{
+			Rect.Draw(ColorRGBA(0.2f, 0.2f, 0.2f, 0.8f * AlphaFactor), IGraphics::CORNER_ALL, Padding.x);
+		}
 		Rect.Margin(Padding, &Rect);
 
 		CTextCursor Cursor;

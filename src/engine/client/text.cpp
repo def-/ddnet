@@ -1441,6 +1441,16 @@ public:
 		return m_SelectionColor;
 	}
 
+	vec2 CharacterSize() const override
+	{
+		return vec2(0.0f, 0.0f);
+	}
+
+	float GraphicsLineHeight() const override
+	{
+		return 0.0f;
+	}
+
 	void TextEx(CTextCursor *pCursor, const char *pText, int Length = -1) override
 	{
 		const unsigned OldRenderFlags = m_RenderFlags;

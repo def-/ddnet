@@ -110,6 +110,11 @@ public:
 	virtual void SetActiveJoystick(size_t Index) = 0;
 
 	// mouse
+	/**
+	 * Returns whether the mouse pointer can neither be hidden nor be moved, which is the case in terminals.
+	 * The position returned by @link NativeMousePos @endlink should be used instead of relative movements then.
+	 */
+	virtual bool MouseIsAbsolute() const = 0;
 	virtual vec2 NativeMousePos() const = 0;
 	virtual bool NativeMousePressed(int Index) const = 0;
 	virtual void MouseModeRelative() = 0;

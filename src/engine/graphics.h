@@ -397,6 +397,20 @@ public:
 	virtual void RenderQuadLayer(int BufferContainerIndex, SQuadRenderInfo *pQuadInfo, size_t QuadNum, int QuadOffset, bool Grouped = false) = 0;
 	virtual void RenderText(int BufferContainerIndex, int TextQuadNum, int TextureSize, int TextureTextIndex, int TextureTextOutlineIndex, const ColorRGBA &TextColor, const ColorRGBA &TextOutlineColor) = 0;
 
+	// A character in a cell of the terminal, see ITerminal
+	class CTextCell
+	{
+	public:
+		int m_Column = 0;
+		int m_Row = 0;
+		char32_t m_Char = U' ';
+		char32_t m_aCombining[2] = {0, 0};
+		ColorRGBA m_Color = ColorRGBA(1.0f, 1.0f, 1.0f, 1.0f);
+		uint8_t m_Attributes = 0;
+	};
+	// Like all other primitives, texts are clipped and covered by everything that is drawn afterwards
+	virtual void RenderTextCells(const CTextCell *pCells, size_t NumCells) = 0;
+
 	// opengl 3.3 functions
 
 	enum EBufferObjectCreateFlags

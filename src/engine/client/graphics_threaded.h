@@ -153,6 +153,7 @@ public:
 		CMD_RENDER_QUAD_CONTAINER, // render a quad buffer container
 		CMD_RENDER_QUAD_CONTAINER_EX, // render a quad buffer container with extended parameters
 		CMD_RENDER_QUAD_CONTAINER_SPRITE_MULTIPLE, // render a quad buffer container as sprite multiple times
+		CMD_RENDER_TEXT_CELLS, // render text in the cells of a terminal
 
 		// swap
 		CMD_SWAP,
@@ -446,6 +447,27 @@ public:
 		unsigned int m_DrawNum;
 		unsigned int m_DrawCount;
 		void *m_pOffset;
+	};
+
+	class CTextCell
+	{
+	public:
+		int m_Column;
+		int m_Row;
+		char32_t m_Char;
+		char32_t m_aCombining[2];
+		uint32_t m_Color;
+		uint8_t m_Attributes;
+	};
+
+	struct SCommand_RenderTextCells : public SCommand
+	{
+		SCommand_RenderTextCells() :
+			SCommand(CMD_RENDER_TEXT_CELLS) {}
+		SState m_State;
+
+		CTextCell *m_pCells;
+		size_t m_NumCells;
 	};
 
 	struct SCommand_TrySwapAndReadPixel : public SCommand
@@ -745,6 +767,7 @@ public:
 
 class CGraphics_Threaded : public IEngineGraphics
 {
+protected:
 	enum class EDrawing
 	{
 		NONE,
@@ -885,7 +908,8 @@ class CGraphics_Threaded : public IEngineGraphics
 
 	void AddBackEndWarningIfExists();
 
-	void AdjustViewport(bool SendViewportChangeToBackend);
+	virtual IGraphicsBackend *CreateBackend();
+	virtual void AdjustViewport(bool SendViewportChangeToBackend);
 
 	ivec2 m_ReadPixelPosition = ivec2(0, 0);
 	ColorRGBA *m_pReadPixelColor = nullptr;
@@ -1180,6 +1204,7 @@ public:
 	void RenderBorderTiles(int BufferContainerIndex, const ColorRGBA &Color, char *pIndexBufferOffset, const vec2 &Offset, const vec2 &Scale, uint32_t DrawNum) override;
 	void RenderQuadLayer(int BufferContainerIndex, SQuadRenderInfo *pQuadInfo, size_t QuadNum, int QuadOffset, bool Grouped = false) override;
 	void RenderText(int BufferContainerIndex, int TextQuadNum, int TextureSize, int TextureTextIndex, int TextureTextOutlineIndex, const ColorRGBA &TextColor, const ColorRGBA &TextOutlineColor) override;
+	void RenderTextCells(const CTextCell *pCells, size_t NumCells) override {}
 
 	// modern GL functions
 	int CreateBufferObject(size_t UploadDataSize, void *pUploadData, int CreateFlags, bool IsMovedPointer = false) override;

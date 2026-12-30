@@ -5,7 +5,10 @@
 
 #include "demoedit.h"
 #include "friends.h"
+#include "graphics_terminal.h"
+#include "input_terminal.h"
 #include "serverbrowser.h"
+#include "text_terminal.h"
 
 #include <base/bytes.h>
 #include <base/crashdump.h>
@@ -26,6 +29,7 @@
 #include <base/time.h>
 #include <base/windows.h>
 
+#include <engine/client/terminal/terminal.h>
 #include <engine/config.h>
 #include <engine/console.h>
 #include <engine/discord.h>
@@ -99,6 +103,8 @@ using namespace std::chrono_literals;
 
 static constexpr ColorRGBA CLIENT_NETWORK_PRINT_COLOR = ColorRGBA(0.7f, 1, 0.7f, 1.0f);
 static constexpr ColorRGBA CLIENT_NETWORK_PRINT_ERROR_COLOR = ColorRGBA(1.0f, 0.25f, 0.25f, 1.0f);
+// Terminals have no refresh rate that could limit the updates
+static constexpr int TERMINAL_UPDATE_RATE = 250;
 
 CSnapshotDelta *CClient::SnapshotDelta()
 {
@@ -1001,9 +1007,13 @@ void CClient::RenderDebug()
 
 	char aBuffer[512];
 	const float FontSize = 16.0f;
+	const bool InTerminal = m_pTerminal != nullptr && !m_pTerminal->IsOffscreen();
 
 	Graphics()->TextureSet(m_DebugFont);
-	Graphics()->MapScreenToSize(Graphics()->ScreenWidth(), Graphics()->ScreenHeight());
+	if(InTerminal)
+		Graphics()->MapScreenToSize(m_pTerminal->Columns() * FontSize / 2.0f, m_pTerminal->Rows() * FontSize);
+	else
+		Graphics()->MapScreenToSize(Graphics()->ScreenWidth(), Graphics()->ScreenHeight());
 	Graphics()->QuadsBegin();
 
 	str_format(aBuffer, sizeof(aBuffer), "Game/predicted tick: %d/%d", m_aCurGameTick[g_Config.m_ClDummy], m_aPredTick[g_Config.m_ClDummy]);
@@ -1051,9 +1061,10 @@ void CClient::RenderDebug()
 	// Snapshots
 	{
 		const float OffsetY = 2 + 6 * FontSize;
+		const float LineHeight = InTerminal ? FontSize : 12.0f;
 		int Row = 0;
 		str_format(aBuffer, sizeof(aBuffer), "%5s %20s: %8s %8s %8s", "ID", "Name", "Rate", "Updates", "R/U");
-		Graphics()->QuadsText(2, OffsetY + Row * 12, FontSize, aBuffer);
+		Graphics()->QuadsText(2, OffsetY + Row * LineHeight, FontSize, aBuffer);
 		Row++;
 		for(int i = 0; i < NUM_NETOBJTYPES; i++)
 		{
@@ -1067,7 +1078,7 @@ void CClient::RenderDebug()
 					GameClient()->GetItemName(i),
 					SnapshotDelta()->GetDataRate(i) / 8, SnapshotDelta()->GetDataUpdates(i),
 					(SnapshotDelta()->GetDataRate(i) / SnapshotDelta()->GetDataUpdates(i)) / 8);
-				Graphics()->QuadsText(2, OffsetY + Row * 12, FontSize, aBuffer);
+				Graphics()->QuadsText(2, OffsetY + Row * LineHeight, FontSize, aBuffer);
 				Row++;
 			}
 		}
@@ -1087,7 +1098,7 @@ void CClient::RenderDebug()
 						SnapshotDelta()->GetDataRate(i) / 8,
 						SnapshotDelta()->GetDataUpdates(i),
 						(SnapshotDelta()->GetDataRate(i) / SnapshotDelta()->GetDataUpdates(i)) / 8);
-					Graphics()->QuadsText(2, OffsetY + Row * 12, FontSize, aBuffer);
+					Graphics()->QuadsText(2, OffsetY + Row * LineHeight, FontSize, aBuffer);
 					Row++;
 				}
 				else if(Type != i)
@@ -1101,7 +1112,7 @@ void CClient::RenderDebug()
 						SnapshotDelta()->GetDataRate(i) / 8,
 						SnapshotDelta()->GetDataUpdates(i),
 						(SnapshotDelta()->GetDataRate(i) / SnapshotDelta()->GetDataUpdates(i)) / 8);
-					Graphics()->QuadsText(2, OffsetY + Row * 12, FontSize, aBuffer);
+					Graphics()->QuadsText(2, OffsetY + Row * LineHeight, FontSize, aBuffer);
 					Row++;
 				}
 			}
@@ -3245,7 +3256,10 @@ void CClient::Run()
 	}
 
 	// init graphics
-	m_pGraphics = CreateEngineGraphicsThreaded();
+	if(m_pTerminal != nullptr)
+		m_pGraphics = m_pTerminalGraphics = new CGraphics_Terminal(m_pTerminal);
+	else
+		m_pGraphics = CreateEngineGraphicsThreaded();
 	Kernel()->RegisterInterface(m_pGraphics); // IEngineGraphics
 	Kernel()->RegisterInterface(static_cast<IGraphics *>(m_pGraphics), false);
 	{
@@ -3457,10 +3471,24 @@ void CClient::Run()
 			bool IsRenderActive = (g_Config.m_GfxBackgroundRender || m_pGraphics->WindowOpen());
 
 			bool AsyncRenderOld = g_Config.m_GfxAsyncRenderOld;
+			if(m_pTerminal != nullptr)
+			{
+				m_pTerminal->SetFrameRate(g_Config.m_TermRefreshRate);
+				m_pTerminal->SetGraphics((ETerminalGraphics)g_Config.m_TermGraphics, (ETerminalColors)g_Config.m_TermColors);
+				bool Offscreen = m_pTerminalGraphics->ScreenshotRequested();
+#if defined(CONF_VIDEORECORDER)
+				Offscreen |= IVideo::Current() != nullptr;
+#endif
+				m_pTerminalGraphics->SetOffscreen(Offscreen);
+				IsRenderActive = m_pTerminal->IsReady();
+				AsyncRenderOld = true;
+			}
 
 			// Update at cl_refresh_rate, or at cl_refresh_rate_inactive while the window is inactive.
 			Inactive = g_Config.m_ClRefreshRateInactive && !m_pGraphics->WindowActive();
-			const int RefreshRate = Inactive ? g_Config.m_ClRefreshRateInactive : g_Config.m_ClRefreshRate;
+			int RefreshRate = Inactive ? g_Config.m_ClRefreshRateInactive : g_Config.m_ClRefreshRate;
+			if(m_pTerminal != nullptr && RefreshRate == 0)
+				RefreshRate = TERMINAL_UPDATE_RATE;
 			bool UpdateDue = true;
 			if(RefreshRate)
 			{
@@ -3473,7 +3501,7 @@ void CClient::Run()
 			}
 
 			// Render on the updates, unless gfx_refresh_rate is lower.
-			int GfxRefreshRate = g_Config.m_GfxRefreshRate;
+			int GfxRefreshRate = m_pTerminal != nullptr ? g_Config.m_TermRefreshRate : g_Config.m_GfxRefreshRate;
 			if(RefreshRate && GfxRefreshRate >= RefreshRate)
 				GfxRefreshRate = 0;
 
@@ -3481,6 +3509,7 @@ void CClient::Run()
 			// keep rendering synced
 			if(IVideo::Current())
 			{
+				IsRenderActive |= m_pTerminal != nullptr;
 				AsyncRenderOld = false;
 				GfxRefreshRate = 0;
 			}
@@ -3863,6 +3892,8 @@ void CClient::StartVideo(const char *pFilename, bool WithTimestamp)
 
 	// wait for idle, so there is no data race
 	Graphics()->WaitForIdle();
+	if(m_pTerminal != nullptr)
+		m_pTerminalGraphics->SetOffscreen(true);
 	// pause the sound device while creating the video instance
 	Sound()->PauseAudioDevice();
 	new CVideo(Graphics(), Sound(), Storage(), Graphics()->ScreenWidth(), Graphics()->ScreenHeight(), m_LocalStartTime, aFilename);
@@ -4575,7 +4606,10 @@ void CClient::Notify(const char *pTitle, const char *pMessage)
 	if(m_pGraphics->WindowActive() || !g_Config.m_ClShowNotifications)
 		return;
 
-	Notifications()->Notify(pTitle, pMessage);
+	if(m_pTerminal != nullptr)
+		m_pTerminal->Notify(pTitle, pMessage);
+	else
+		Notifications()->Notify(pTitle, pMessage);
 	Graphics()->NotifyWindow();
 }
 
@@ -4884,6 +4918,7 @@ int main(int argc, const char **argv)
 #endif
 	CCmdlineFix CmdlineFix(&argc, &argv);
 
+	bool UseTerminal = false;
 	std::vector<std::shared_ptr<ILogger>> vpLoggers;
 	std::shared_ptr<ILogger> pStdoutLogger = nullptr;
 #if defined(CONF_PLATFORM_ANDROID)
@@ -4896,8 +4931,12 @@ int main(int argc, const char **argv)
 		{
 			Silent = true;
 		}
+		if(str_comp("--terminal", argv[i]) == 0)
+		{
+			UseTerminal = true;
+		}
 	}
-	if(!Silent)
+	if(!Silent && !UseTerminal)
 	{
 		pStdoutLogger = std::shared_ptr<ILogger>(log_logger_stdout());
 	}
@@ -4990,6 +5029,12 @@ int main(int argc, const char **argv)
 		delete pKernel;
 		delete pClient;
 	});
+
+	IEngineTerminal *pTerminal = CreateTerminal().release();
+	pKernel->RegisterInterface(pTerminal); // IEngineTerminal
+	pKernel->RegisterInterface(static_cast<ITerminal *>(pTerminal), false);
+	if(UseTerminal)
+		pClient->SetTerminal(pTerminal);
 
 	const std::thread::id MainThreadId = std::this_thread::get_id();
 	dbg_assert_set_handler([MainThreadId, pClient](const char *pMsg) {
@@ -5167,11 +5212,13 @@ int main(int argc, const char **argv)
 	pKernel->RegisterInterface(pEngineSound); // IEngineSound
 	pKernel->RegisterInterface(static_cast<ISound *>(pEngineSound), false);
 
-	IEngineInput *pEngineInput = CreateEngineInput();
+	IEngineInput *pEngineInput = UseTerminal ? new CInput_Terminal(pTerminal) : CreateEngineInput();
 	pKernel->RegisterInterface(pEngineInput); // IEngineInput
 	pKernel->RegisterInterface(static_cast<IInput *>(pEngineInput), false);
 
 	IEngineTextRender *pEngineTextRender = CreateEngineTextRender();
+	if(UseTerminal)
+		pEngineTextRender = CreateTerminalTextRender(pTerminal, std::unique_ptr<IEngineTextRender>(pEngineTextRender));
 	pKernel->RegisterInterface(pEngineTextRender); // IEngineTextRender
 	pKernel->RegisterInterface(static_cast<ITextRender *>(pEngineTextRender), false);
 
@@ -5278,6 +5325,17 @@ int main(int argc, const char **argv)
 	pClient->ShellRegister();
 #endif
 
+	if(UseTerminal)
+	{
+		char aError[256];
+		if(!pTerminal->Open(aError, sizeof(aError)))
+		{
+			pClient->ShowMessageBox({.m_pTitle = "Terminal Error", .m_pMessage = aError});
+			PerformAllCleanup();
+			return -1;
+		}
+	}
+
 	// Do not automatically translate touch events to mouse events and vice versa.
 	SDL_SetHint("SDL_TOUCH_MOUSE_EVENTS", "0");
 	SDL_SetHint("SDL_MOUSE_TOUCH_EVENTS", "0");
@@ -5336,7 +5394,10 @@ int main(int argc, const char **argv)
 
 	for(const SWarning &Warning : vQuittingWarnings)
 	{
-		ShowMessageBoxWithoutGraphics({.m_pTitle = Warning.m_aWarningTitle, .m_pMessage = Warning.m_aWarningMsg});
+		if(UseTerminal)
+			fprintf(stderr, "%s: %s\n", Warning.m_aWarningTitle, Warning.m_aWarningMsg);
+		else
+			ShowMessageBoxWithoutGraphics({.m_pTitle = Warning.m_aWarningTitle, .m_pMessage = Warning.m_aWarningMsg});
 	}
 
 	if(Restarting)
@@ -5344,6 +5405,8 @@ int main(int argc, const char **argv)
 #if defined(CONF_PLATFORM_ANDROID)
 		RestartAndroidApp();
 #else
+		if(UseTerminal)
+			RestartInTerminal(aRestartBinaryPath, argv);
 		process_execute(aRestartBinaryPath, EShellExecuteWindowState::FOREGROUND);
 #endif
 	}
@@ -5643,6 +5706,14 @@ void CClient::ShellUnregister()
 
 std::optional<int> CClient::ShowMessageBox(const IGraphics::CMessageBox &MessageBox)
 {
+#if defined(CONF_FAMILY_UNIX)
+	if(m_pTerminal != nullptr)
+	{
+		m_pTerminal->Close();
+		fprintf(stderr, "%s: %s\n", MessageBox.m_pTitle, MessageBox.m_pMessage);
+		return std::nullopt;
+	}
+#endif
 	std::optional<int> Result = m_pGraphics == nullptr ? std::nullopt : m_pGraphics->ShowMessageBox(MessageBox);
 	if(!Result)
 	{

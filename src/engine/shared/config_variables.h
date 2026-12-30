@@ -439,6 +439,11 @@ MACRO_CONFIG_INT(GfxTextOverlay, gfx_text_overlay, 10, 1, 100, CFGFLAG_SAVE | CF
 MACRO_CONFIG_INT(GfxAsyncRenderOld, gfx_asyncrender_old, 1, 0, 1, CFGFLAG_SAVE | CFGFLAG_CLIENT, "During an update cycle, skip the render cycle, if the render cycle would need to wait for the previous render cycle to finish")
 MACRO_CONFIG_INT(GfxQuadAsTriangle, gfx_quad_as_triangle, 0, 0, 1, CFGFLAG_SAVE | CFGFLAG_CLIENT, "Render quads as triangles (fixes quad coloring on some GPUs)")
 
+MACRO_CONFIG_INT(TermRefreshRate, term_refresh_rate, 60, 5, 1000, CFGFLAG_SAVE | CFGFLAG_CLIENT, "Refresh rate for rendering frames in the terminal (in Hz)")
+MACRO_CONFIG_INT(TermGraphics, term_graphics, 0, 0, 5, CFGFLAG_SAVE | CFGFLAG_CLIENT, "Characters used for graphics in the terminal: 0=automatic, 1=half blocks, 2=quadrants, 3=sextants, 4=octants, 5=images")
+MACRO_CONFIG_INT(TermColors, term_colors, 0, 0, 2, CFGFLAG_SAVE | CFGFLAG_CLIENT, "Colors used in the terminal: 0=automatic, 1=true color, 2=256 colors")
+MACRO_CONFIG_INT(TermRightClick, term_right_click, 0, 0, 1, CFGFLAG_SAVE | CFGFLAG_CLIENT, "Whether the terminal reported a right click before")
+
 MACRO_CONFIG_INT(InpMousesens, inp_mousesens, 200, 1, 100000, CFGFLAG_SAVE | CFGFLAG_CLIENT, "Mouse sensitivity")
 MACRO_CONFIG_INT(InpTranslatedKeys, inp_translated_keys, 0, 0, 1, CFGFLAG_SAVE | CFGFLAG_CLIENT, "Translate keys before interpreting them, respects keyboard layouts")
 MACRO_CONFIG_INT(InpIgnoredModifiers, inp_ignored_modifiers, 0, 0, 65536, CFGFLAG_SAVE | CFGFLAG_CLIENT, "Ignored keyboard modifier mask")

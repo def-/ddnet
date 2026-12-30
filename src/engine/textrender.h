@@ -243,6 +243,11 @@ public:
 	virtual ColorRGBA GetTextOutlineColor() const = 0;
 	virtual ColorRGBA GetTextSelectionColor() const = 0;
 
+	// Size of a character of the terminal on the current screen, zero if texts are not made of characters
+	virtual vec2 CharacterSize() const = 0;
+	// Height of a character if graphics are made of characters too, so small graphics are not recognizable, zero otherwise
+	virtual float GraphicsLineHeight() const = 0;
+
 	virtual void OnPreWindowResize() = 0;
 	virtual void OnWindowResize() = 0;
 };

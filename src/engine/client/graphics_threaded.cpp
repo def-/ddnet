@@ -2307,6 +2307,11 @@ int CGraphics_Threaded::InitWindow()
 	return -1;
 }
 
+IGraphicsBackend *CGraphics_Threaded::CreateBackend()
+{
+	return CreateGraphicsBackend(Localize);
+}
+
 int CGraphics_Threaded::Init()
 {
 	// fetch pointers
@@ -2323,7 +2328,7 @@ int CGraphics_Threaded::Init()
 	m_FirstFreeBufferObjectIndex = -1;
 	m_FirstFreeQuadContainer = -1;
 
-	m_pBackend = CreateGraphicsBackend(Localize);
+	m_pBackend = CreateBackend();
 	if(InitWindow() != 0)
 		return -1;
 

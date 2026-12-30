@@ -31,6 +31,7 @@
 #include <mutex>
 
 class CDemoEdit;
+class CGraphics_Terminal;
 class IDemoRecorder;
 class CMsgPacker;
 class CUnpacker;
@@ -39,6 +40,7 @@ class IDiscord;
 class IEngine;
 class IEngineInput;
 class IEngineSound;
+class IEngineTerminal;
 class IFriends;
 class ILogger;
 class ISteam;
@@ -74,6 +76,9 @@ class CClient : public IClient, public CDemoPlayer::IListener
 	ISteam *m_pSteam = nullptr;
 	INotifications *m_pNotifications = nullptr;
 	IStorage *m_pStorage = nullptr;
+	// Only set if the terminal is used instead of a window
+	IEngineTerminal *m_pTerminal = nullptr;
+	CGraphics_Terminal *m_pTerminalGraphics = nullptr;
 	IEngineTextRender *m_pTextRender = nullptr;
 	IUpdater *m_pUpdater = nullptr;
 
@@ -553,6 +558,7 @@ public:
 	std::optional<int> ShowMessageBox(const IGraphics::CMessageBox &MessageBox) override;
 	void GetGpuInfoString(char (&aGpuInfo)[512]) override;
 	void SetLoggers(std::shared_ptr<ILogger> &&pFileLogger, std::shared_ptr<ILogger> &&pStdoutLogger);
+	void SetTerminal(IEngineTerminal *pTerminal) { m_pTerminal = pTerminal; }
 };
 
 #endif

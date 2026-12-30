@@ -2589,6 +2589,8 @@ if(CLIENT)
     backend/opengles/gles_class_defines.h
     backend/opengles/opengles_sl.cpp
     backend/opengles/opengles_sl_program.cpp
+    backend/terminal/backend_terminal.cpp
+    backend/terminal/backend_terminal.h
     backend/terminal/rasterizer.cpp
     backend/terminal/rasterizer.h
     backend/terminal/task_pool.cpp
@@ -2617,11 +2619,15 @@ if(CLIENT)
     graph.cpp
     graph.h
     graphics_defines.h
+    graphics_terminal.cpp
+    graphics_terminal.h
     graphics_threaded.cpp
     graphics_threaded.h
     graphics_threaded_sprites.cpp
     input.cpp
     input.h
+    input_terminal.cpp
+    input_terminal.h
     keyboard.cpp
     keyboard.h
     keynames.cpp
@@ -2650,6 +2656,8 @@ if(CLIENT)
     terminal/unicode_width.cpp
     terminal/unicode_width.h
     text.cpp
+    text_terminal.cpp
+    text_terminal.h
     updater.cpp
     updater.h
     video.cpp

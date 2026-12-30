@@ -56,7 +56,7 @@ public:
 		static void GetJoystickHatKeys(int Hat, int HatValue, int (&aHatKeys)[2]);
 	};
 
-private:
+protected:
 	IEngineGraphics *m_pGraphics;
 	IConsole *m_pConsole;
 	IConfigManager *m_pConfigManager;
@@ -139,6 +139,7 @@ public:
 	bool MouseRelative(float *pX, float *pY) override;
 	void MouseModeAbsolute() override;
 	void MouseModeRelative() override;
+	bool MouseIsAbsolute() const override { return false; }
 	vec2 NativeMousePos() const override;
 	bool NativeMousePressed(int Index) const override;
 

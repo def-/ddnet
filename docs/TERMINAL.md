@@ -8,6 +8,16 @@ The client can run in a terminal on Linux, macOS and other Unix systems, also ov
 
 Use `--tty` instead of `--terminal` to never show images, only text and block characters. Other command line arguments work as usual. Screenshots, videos and demos are the same as in a window.
 
+On systems without graphics libraries, for example servers, a client that only runs in a terminal can be built. It needs no SDL, OpenGL and Vulkan, but has no sound output and no support for controllers. It never shows images unless it is started with `--terminal`:
+
+```sh
+cmake -Bbuild-tty -GNinja -DTTY_ONLY=ON
+cmake --build build-tty --target game-client
+build-tty/DDNet-TTY
+```
+
+Add `-DVIDEORECORDER=OFF` to build it without FFmpeg.
+
 ## Terminals
 
 The client detects what the terminal supports. The result is shown in the graphics settings, where it can also be changed.

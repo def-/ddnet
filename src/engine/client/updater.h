@@ -10,7 +10,11 @@
 #include <memory>
 #include <string>
 
+#if defined(CONF_TTY_ONLY)
+#define CLIENT_EXEC "DDNet-TTY"
+#else
 #define CLIENT_EXEC "DDNet"
+#endif
 #define SERVER_EXEC "DDNet-Server"
 
 #if defined(CONF_FAMILY_WINDOWS)

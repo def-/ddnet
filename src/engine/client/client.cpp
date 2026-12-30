@@ -86,7 +86,9 @@
 #include <emscripten/emscripten.h>
 #endif
 
+#if !defined(CONF_TTY_ONLY)
 #include "SDL.h"
+#endif
 #ifdef main
 #undef main
 #endif
@@ -4918,8 +4920,13 @@ int main(int argc, const char **argv)
 #endif
 	CCmdlineFix CmdlineFix(&argc, &argv);
 
+#if defined(CONF_TTY_ONLY)
+	bool UseTerminal = true;
+	bool AllowTerminalImages = false;
+#else
 	bool UseTerminal = false;
 	bool AllowTerminalImages = true;
+#endif
 	std::vector<std::shared_ptr<ILogger>> vpLoggers;
 	std::shared_ptr<ILogger> pStdoutLogger = nullptr;
 #if defined(CONF_PLATFORM_ANDROID)
@@ -4935,6 +4942,7 @@ int main(int argc, const char **argv)
 		if(str_comp("--terminal", argv[i]) == 0)
 		{
 			UseTerminal = true;
+			AllowTerminalImages = true;
 		}
 		if(str_comp("--tty", argv[i]) == 0)
 		{
@@ -5017,10 +5025,12 @@ int main(int argc, const char **argv)
 		PerformFinalCleanup();
 	};
 
+#if !defined(CONF_TTY_ONLY)
 	// Register SDL for cleanup before creating the kernel and client,
 	// so SDL is shutdown after kernel and client. Otherwise the client
 	// may crash when shutting down after SDL is already shutdown.
 	CleanerFunctions.emplace([]() { SDL_Quit(); });
+#endif
 
 	CClient *pClient = CreateClient();
 	pClient->SetLoggers(pFutureFileLogger, std::move(pStdoutLogger));
@@ -5342,6 +5352,7 @@ int main(int argc, const char **argv)
 		}
 	}
 
+#if !defined(CONF_TTY_ONLY)
 	// There is no window that could be focused
 	if(UseTerminal)
 		SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
@@ -5381,6 +5392,7 @@ int main(int argc, const char **argv)
 		PerformAllCleanup();
 		return -1;
 	}
+#endif
 
 	// SDL raises the timer resolution on Windows while initializing, the other platforms need this.
 	thread_request_precise_wakeups();

@@ -4,7 +4,7 @@
 #include <engine/client/graphics_threaded.h>
 #include <engine/graphics.h>
 
-#ifndef BACKEND_NO_SDL
+#if !defined(BACKEND_NO_SDL) && !defined(CONF_TTY_ONLY)
 #include <SDL_video.h>
 #else
 struct SDL_Window;

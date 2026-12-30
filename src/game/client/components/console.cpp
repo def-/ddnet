@@ -1085,14 +1085,23 @@ struct CCompletionOptionRenderInfo
 void CGameConsole::PossibleCommandsRenderCallback(int Index, const char *pStr, void *pUser)
 {
 	CCompletionOptionRenderInfo *pInfo = static_cast<CCompletionOptionRenderInfo *>(pUser);
+	const bool InTerminal = pInfo->m_pSelf->Ui()->InTerminal();
 
 	ColorRGBA TextColor;
 	if(Index == pInfo->m_WantedCompletion)
 	{
 		TextColor = ColorRGBA(1.0f, 1.0f, 1.0f, 1.0f);
 		const float TextWidth = pInfo->m_pSelf->TextRender()->TextWidth(pInfo->m_Cursor.m_FontSize, pStr);
-		const CUIRect Rect = {pInfo->m_Cursor.m_X - 2.0f, pInfo->m_Cursor.m_Y - 2.0f, TextWidth + 4.0f, pInfo->m_Cursor.m_FontSize + 4.0f};
-		Rect.Draw(ColorRGBA(0.0f, 0.0f, 0.0f, 0.85f), IGraphics::CORNER_ALL, 2.0f);
+		CUIRect Rect = {pInfo->m_Cursor.m_X - 2.0f, pInfo->m_Cursor.m_Y - 2.0f, TextWidth + 4.0f, pInfo->m_Cursor.m_FontSize + 4.0f};
+		if(InTerminal)
+		{
+			Rect = {CUIRect::SnapWidth(pInfo->m_Cursor.m_X) - 10.0f, pInfo->m_Cursor.m_Y - 2.0f, TextWidth + 20.0f, 20.0f};
+			Rect.Draw(pInfo->m_pSelf->Ui()->AccentColor(), IGraphics::CORNER_NONE, 0.0f);
+		}
+		else
+		{
+			Rect.Draw(ColorRGBA(0.0f, 0.0f, 0.0f, 0.85f), IGraphics::CORNER_ALL, 2.0f);
+		}
 
 		// scroll when out of sight
 		const bool MoveLeft = Rect.x - *pInfo->m_pOffsetChange < 0.0f;
@@ -1127,7 +1136,7 @@ void CGameConsole::PossibleCommandsRenderCallback(int Index, const char *pStr, v
 		pInfo->m_pSelf->TextRender()->TextEx(&pInfo->m_Cursor, pStr);
 	}
 
-	pInfo->m_Cursor.m_X += 7.0f;
+	pInfo->m_Cursor.m_X += InTerminal ? 20.0f : 7.0f;
 	pInfo->m_TotalWidth = pInfo->m_Cursor.m_X + pInfo->m_Offset;
 }
 
@@ -1168,10 +1177,92 @@ bool CGameConsole::DoButton(const CUIRect &Rect, const char *pIcon, vec2 MousePo
 	if(Active)
 		m_ButtonPressed = true;
 
-	const float ColorMul = Active ? Ui()->ButtonColorMulActive() : (MouseInside ? Ui()->ButtonColorMulHot() : Ui()->ButtonColorMulDefault());
-	Ui()->DrawButton_FontIcon(pIcon, &Rect, ColorRGBA(1.0f, 1.0f, 1.0f, 0.5f * ColorMul), IGraphics::CORNER_B);
+	if(Ui()->InTerminal())
+	{
+		TextRender()->SetFontPreset(EFontPreset::ICON_FONT);
+		Ui()->DrawTerminalButton(&Rect, pIcon, ColorRGBA(1.0f, 1.0f, 1.0f, 0.5f), false, MouseInside, Active, TEXTALIGN_MC);
+		TextRender()->SetFontPreset(EFontPreset::DEFAULT_FONT);
+	}
+	else
+	{
+		const float ColorMul = Active ? Ui()->ButtonColorMulActive() : (MouseInside ? Ui()->ButtonColorMulHot() : Ui()->ButtonColorMulDefault());
+		Ui()->DrawButton_FontIcon(pIcon, &Rect, ColorRGBA(1.0f, 1.0f, 1.0f, 0.5f * ColorMul), IGraphics::CORNER_B);
+	}
 
 	return m_ConsoleState == CONSOLE_OPEN && Released && PressedInside && MouseInside;
+}
+
+void CGameConsole::RenderBackground(float Width, float Height)
+{
+	const ColorRGBA ShadowColor = ColorRGBA(0.0f, 0.0f, 0.0f, 0.4f);
+	const ColorRGBA TransparentColor = ColorRGBA(0.0f, 0.0f, 0.0f, 0.0f);
+	const ColorRGBA aBackgroundColors[NUM_CONSOLETYPES] = {ColorRGBA(0.2f, 0.2f, 0.2f, 0.9f), ColorRGBA(0.4f, 0.2f, 0.2f, 0.9f)};
+	const ColorRGBA aBorderColors[NUM_CONSOLETYPES] = {ColorRGBA(0.1f, 0.1f, 0.1f, 0.9f), ColorRGBA(0.2f, 0.1f, 0.1f, 0.9f)};
+
+	// background
+	Graphics()->TextureSet(g_pData->m_aImages[IMAGE_BACKGROUND_NOISE].m_Id);
+	Graphics()->QuadsBegin();
+	Graphics()->SetColor(aBackgroundColors[m_ConsoleType]);
+	Graphics()->QuadsSetSubset(0, 0, Width / 80.0f, Height / 80.0f);
+	IGraphics::CQuadItem QuadItemBackground(0.0f, 0.0f, Width, Height);
+	Graphics()->QuadsDrawTL(&QuadItemBackground, 1);
+	Graphics()->QuadsEnd();
+
+	// bottom border
+	Graphics()->TextureClear();
+	Graphics()->QuadsBegin();
+	Graphics()->SetColor(aBorderColors[m_ConsoleType]);
+	IGraphics::CQuadItem QuadItemBorder(0.0f, Height, Width, 1.0f);
+	Graphics()->QuadsDrawTL(&QuadItemBorder, 1);
+	Graphics()->QuadsEnd();
+
+	// bottom shadow
+	Graphics()->TextureClear();
+	Graphics()->QuadsBegin();
+	Graphics()->SetColor4(ShadowColor, ShadowColor, TransparentColor, TransparentColor);
+	IGraphics::CQuadItem QuadItemShadow(0.0f, Height + 1.0f, Width, 10.0f);
+	Graphics()->QuadsDrawTL(&QuadItemShadow, 1);
+	Graphics()->QuadsEnd();
+}
+
+void CGameConsole::RenderTerminalBackground(float Width, float Height)
+{
+	static constexpr float ROW_HEIGHT = FONT_SIZE * 2.0f;
+	const ColorRGBA aBackgroundColors[NUM_CONSOLETYPES] = {ColorRGBA(0.03f, 0.04f, 0.08f, 0.94f), ColorRGBA(0.13f, 0.03f, 0.05f, 0.94f)};
+	const ColorRGBA aBarColors[NUM_CONSOLETYPES] = {ColorRGBA(0.1f, 0.12f, 0.2f, 0.96f), ColorRGBA(0.3f, 0.08f, 0.1f, 0.96f)};
+	CUIRect Background = {0.0f, 0.0f, Width, Height};
+	Background.Draw(aBackgroundColors[m_ConsoleType], IGraphics::CORNER_NONE, 0.0f);
+	const float InputHeight = std::max(CurrentConsole()->m_BoundingBox.m_H, ROW_HEIGHT);
+	Graphics()->DrawRect(0.0f, Height - ROW_HEIGHT - InputHeight, Width, InputHeight, ColorRGBA(1.0f, 1.0f, 1.0f, 0.08f), IGraphics::CORNER_NONE, 0.0f);
+
+	CUIRect Bar;
+	Background.HSplitTop(ROW_HEIGHT, &Bar, nullptr);
+	Bar.Draw(aBarColors[m_ConsoleType], IGraphics::CORNER_NONE, 0.0f);
+	Bar.y = Height;
+	Bar.Draw(aBarColors[m_ConsoleType], IGraphics::CORNER_NONE, 0.0f);
+
+	char aCloseKey[64];
+	GameClient()->m_Binds.GetKey(m_ConsoleType == CONSOLETYPE_REMOTE ? "toggle_remote_console" : "toggle_local_console", aCloseKey, sizeof(aCloseKey));
+	Bar.VMargin(10.0f, &Bar);
+	if(CurrentConsole()->m_Searching)
+		Ui()->DrawTerminalHints(Bar, {{"Enter", Localize("Next match")}, {"Esc", Localize("Stop search")}, {"PgUp/PgDn", Localize("Scroll")}}, TEXTALIGN_ML);
+	else
+		Ui()->DrawTerminalHints(Bar, {{Ui()->TerminalKeyName(aCloseKey), Localize("Close")}, {"Tab", Localize("Complete")}, {"↑↓", Localize("History")}, {"PgUp/PgDn", Localize("Scroll")}, {"^F", Localize("Search")}, {"^C", Localize("Copy")}}, TEXTALIGN_ML);
+}
+
+// Length of the time, level and system of a line in the log
+static int LogPrefixLength(const char *pLine)
+{
+	static constexpr char FORMAT[] = "0000-00-00 00:00:00 A ";
+	for(int Index = 0; FORMAT[Index] != '\0'; Index++)
+	{
+		const char Character = pLine[Index];
+		const bool Matches = FORMAT[Index] == '0' ? str_isnum(Character) : (FORMAT[Index] == 'A' ? Character >= 'A' && Character <= 'Z' : Character == FORMAT[Index]);
+		if(!Matches)
+			return 0;
+	}
+	const char *pSystemEnd = str_find(pLine + str_length(FORMAT), ": ");
+	return pSystemEnd == nullptr ? 0 : pSystemEnd + 2 - pLine;
 }
 
 void CGameConsole::OnRender()
@@ -1216,39 +1307,14 @@ void CGameConsole::OnRender()
 	else // CONSOLE_OPEN
 		ConsoleHeightScale = ConsoleScaleFunc(1.0f);
 
-	const float ConsoleHeight = ConsoleHeightScale * MaxConsoleHeight;
-
-	const ColorRGBA ShadowColor = ColorRGBA(0.0f, 0.0f, 0.0f, 0.4f);
-	const ColorRGBA TransparentColor = ColorRGBA(0.0f, 0.0f, 0.0f, 0.0f);
-	const ColorRGBA aBackgroundColors[NUM_CONSOLETYPES] = {ColorRGBA(0.2f, 0.2f, 0.2f, 0.9f), ColorRGBA(0.4f, 0.2f, 0.2f, 0.9f)};
-	const ColorRGBA aBorderColors[NUM_CONSOLETYPES] = {ColorRGBA(0.1f, 0.1f, 0.1f, 0.9f), ColorRGBA(0.2f, 0.1f, 0.1f, 0.9f)};
+	const bool InTerminal = Ui()->InTerminal();
+	const float ConsoleHeight = InTerminal ? CUIRect::SnapHeight(ConsoleHeightScale * MaxConsoleHeight) : ConsoleHeightScale * MaxConsoleHeight;
 
 	Ui()->MapScreen();
-
-	// background
-	Graphics()->TextureSet(g_pData->m_aImages[IMAGE_BACKGROUND_NOISE].m_Id);
-	Graphics()->QuadsBegin();
-	Graphics()->SetColor(aBackgroundColors[m_ConsoleType]);
-	Graphics()->QuadsSetSubset(0, 0, Screen.w / 80.0f, ConsoleHeight / 80.0f);
-	IGraphics::CQuadItem QuadItemBackground(0.0f, 0.0f, Screen.w, ConsoleHeight);
-	Graphics()->QuadsDrawTL(&QuadItemBackground, 1);
-	Graphics()->QuadsEnd();
-
-	// bottom border
-	Graphics()->TextureClear();
-	Graphics()->QuadsBegin();
-	Graphics()->SetColor(aBorderColors[m_ConsoleType]);
-	IGraphics::CQuadItem QuadItemBorder(0.0f, ConsoleHeight, Screen.w, 1.0f);
-	Graphics()->QuadsDrawTL(&QuadItemBorder, 1);
-	Graphics()->QuadsEnd();
-
-	// bottom shadow
-	Graphics()->TextureClear();
-	Graphics()->QuadsBegin();
-	Graphics()->SetColor4(ShadowColor, ShadowColor, TransparentColor, TransparentColor);
-	IGraphics::CQuadItem QuadItemShadow(0.0f, ConsoleHeight + 1.0f, Screen.w, 10.0f);
-	Graphics()->QuadsDrawTL(&QuadItemShadow, 1);
-	Graphics()->QuadsEnd();
+	if(InTerminal)
+		RenderTerminalBackground(Screen.w, ConsoleHeight);
+	else
+		RenderBackground(Screen.w, ConsoleHeight);
 
 	{
 		// Get height of 1 line
@@ -1256,8 +1322,8 @@ void CGameConsole::OnRender()
 
 		const float RowHeight = FONT_SIZE * 2.0f;
 
-		float x = 3;
-		float y = ConsoleHeight - RowHeight - 18.0f;
+		float x = InTerminal ? 10.0f : 3.0f;
+		float y = ConsoleHeight - RowHeight - (InTerminal ? 20.0f : 18.0f);
 
 		const float InitialX = x;
 		const float InitialY = y;
@@ -1543,7 +1609,7 @@ void CGameConsole::OnRender()
 			pConsole->m_LinesRendered -= LinesNotRendered;
 
 			CTextCursor EntryCursor;
-			EntryCursor.SetPosition(vec2(0.0f, y - OffsetY));
+			EntryCursor.SetPosition(vec2(InTerminal ? InitialX : 0.0f, y - OffsetY));
 			EntryCursor.m_FontSize = FONT_SIZE;
 			EntryCursor.m_LineWidth = Screen.w - 10.0f;
 			EntryCursor.m_MaxLines = pEntry->m_LineCount;
@@ -1552,6 +1618,10 @@ void CGameConsole::OnRender()
 			EntryCursor.m_PressMouse = pConsole->m_MousePress;
 			EntryCursor.m_ReleaseMouse = pConsole->m_MouseRelease;
 
+			const int PrefixLength = InTerminal ? LogPrefixLength(pEntry->m_aText) : 0;
+			if(PrefixLength > 0)
+				EntryCursor.m_vColorSplits.emplace_back(0, PrefixLength, pEntry->m_PrintColor.WithMultipliedAlpha(0.5f));
+
 			if(pConsole->m_Searching && pConsole->m_CurrentMatchIndex != -1)
 			{
 				std::vector<CInstance::SSearchMatch> vMatches;
@@ -1559,7 +1629,9 @@ void CGameConsole::OnRender()
 
 				auto CurrentSelectedOccurrence = pConsole->m_vSearchMatches[pConsole->m_CurrentMatchIndex];
 
-				EntryCursor.m_vColorSplits.reserve(vMatches.size());
+				if(PrefixLength > 0 && !vMatches.empty())
+					EntryCursor.m_vColorSplits[0].m_Length = std::min(PrefixLength, vMatches[0].m_Pos);
+				EntryCursor.m_vColorSplits.reserve(EntryCursor.m_vColorSplits.size() + vMatches.size());
 				for(const auto &Match : vMatches)
 				{
 					bool IsSelected = CurrentSelectedOccurrence.m_EntryLine == Match.m_EntryLine && CurrentSelectedOccurrence.m_Pos == Match.m_Pos;
@@ -1632,13 +1704,15 @@ void CGameConsole::OnRender()
 		char aBuf[128];
 		str_format(aBuf, sizeof(aBuf), Localize("Lines %d - %d (%s)"), pConsole->m_BacklogCurLine + 1, pConsole->m_BacklogCurLine + pConsole->m_LinesRendered, pConsole->m_BacklogCurLine != 0 ? Localize("Locked") : Localize("Following"));
 		TextRender()->Text(10.0f, FONT_SIZE / 2.f, FONT_SIZE, aBuf);
+		float InfoEnd = 10.0f + TextRender()->TextWidth(FONT_SIZE, aBuf);
 
 		if(m_ConsoleType == CONSOLETYPE_REMOTE && (Client()->ReceivingRconCommands() || Client()->ReceivingMaplist()))
 		{
 			const float Percentage = Client()->ReceivingRconCommands() ? Client()->GotRconCommandsPercentage() : Client()->GotMaplistPercentage();
 			SProgressSpinnerProperties ProgressProps;
 			ProgressProps.m_Progress = Percentage;
-			Ui()->RenderProgressSpinner(vec2(Screen.w / 4.0f + FONT_SIZE / 2.f, FONT_SIZE), FONT_SIZE / 2.f, ProgressProps);
+			const float LoadingX = InTerminal ? InfoEnd + 20.0f : Screen.w / 4.0f;
+			Ui()->RenderProgressSpinner(vec2(LoadingX + FONT_SIZE / 2.f, FONT_SIZE), FONT_SIZE / 2.f, ProgressProps);
 
 			char aLoading[128];
 			str_copy(aLoading, Client()->ReceivingRconCommands() ? Localize("Loading commands…") : Localize("Loading maps…"));
@@ -1648,12 +1722,16 @@ void CGameConsole::OnRender()
 				str_format(aPercentage, sizeof(aPercentage), " %d%%", (int)(Percentage * 100));
 				str_append(aLoading, aPercentage);
 			}
-			TextRender()->Text(Screen.w / 4.0f + FONT_SIZE + 2.0f, FONT_SIZE / 2.f, FONT_SIZE, aLoading);
+			const float LoadingTextX = LoadingX + (InTerminal ? 20.0f : FONT_SIZE + 2.0f);
+			TextRender()->Text(LoadingTextX, FONT_SIZE / 2.f, FONT_SIZE, aLoading);
+			InfoEnd = LoadingTextX + TextRender()->TextWidth(FONT_SIZE, aLoading);
 		}
 
 		// render version
 		str_copy(aBuf, "v" GAME_VERSION " on " CONF_PLATFORM_STRING " " CONF_ARCH_STRING);
-		TextRender()->Text(ButtonBar.x + ButtonBar.w - TextRender()->TextWidth(FONT_SIZE, aBuf) - 10.0f, FONT_SIZE / 2.f, FONT_SIZE, aBuf);
+		const float VersionX = ButtonBar.x + ButtonBar.w - TextRender()->TextWidth(FONT_SIZE, aBuf) - 10.0f;
+		if(!InTerminal || VersionX >= InfoEnd + 10.0f)
+			TextRender()->Text(VersionX, FONT_SIZE / 2.f, FONT_SIZE, aBuf);
 	}
 }
 
@@ -1834,6 +1912,7 @@ void CGameConsole::OnInit()
 	Engine()->SetAdditionalLogger(std::unique_ptr<ILogger>(m_pConsoleLogger));
 	// add resize event
 	Graphics()->AddWindowResizeListener([this]() {
+		Ui()->MapScreen();
 		m_LocalConsole.UpdateBacklogTextAttributes();
 		m_LocalConsole.m_HasSelection = false;
 		m_RemoteConsole.UpdateBacklogTextAttributes();

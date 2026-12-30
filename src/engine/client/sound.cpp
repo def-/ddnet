@@ -14,8 +14,6 @@
 #include <engine/shared/config.h>
 #include <engine/storage.h>
 
-#include <SDL.h>
-
 #if defined(CONF_VIDEORECORDER)
 #include <engine/shared/video.h>
 #endif
@@ -180,24 +178,6 @@ void CSound::Mix(short *pFinalOut, unsigned Frames)
 #endif
 }
 
-static void SdlCallback(void *pUser, Uint8 *pStream, int Len)
-{
-	CSound *pSound = static_cast<CSound *>(pUser);
-
-#if defined(CONF_VIDEORECORDER)
-	if(!(IVideo::Current() && g_Config.m_ClVideoSndEnable))
-	{
-		pSound->Mix((short *)pStream, Len / sizeof(short) / 2);
-	}
-	else
-	{
-		mem_zero(pStream, Len);
-	}
-#else
-	pSound->Mix((short *)pStream, Len / sizeof(short) / 2);
-#endif
-}
-
 int CSound::Init()
 {
 	m_SoundEnabled = false;
@@ -220,21 +200,12 @@ int CSound::Init()
 	if(!g_Config.m_SndEnable)
 		return 0;
 
-	if(SDL_InitSubSystem(SDL_INIT_AUDIO) < 0)
-	{
-		log_error("sound", "Unable to init SDL audio: %s", SDL_GetError());
+	if(!InitDevices())
 		return -1;
-	}
 
-	m_AudioSpec.freq = g_Config.m_SndRate;
-	m_AudioSpec.format = AUDIO_S16;
-	m_AudioSpec.channels = 2;
-	m_AudioSpec.samples = g_Config.m_SndBufferSize;
-	m_AudioSpec.callback = SdlCallback;
-	m_AudioSpec.userdata = this;
-
-	m_MixingRate = m_AudioSpec.freq;
-	m_MaxFrames = m_AudioSpec.samples * 2;
+	m_MixingRate = g_Config.m_SndRate;
+	m_DeviceFrames = g_Config.m_SndBufferSize;
+	m_MaxFrames = m_DeviceFrames * 2;
 #if defined(CONF_VIDEORECORDER)
 	m_MaxFrames = std::max(m_MaxFrames, 1024u * 2u); // make the buffer bigger just in case
 #endif
@@ -243,80 +214,8 @@ int CSound::Init()
 	m_SoundEnabled = true;
 	UpdateVolume();
 
-	SDL_AddEventWatch(HandleAudioDeviceEvent, this);
-	if(OpenDevice(true))
-	{
-		log_info("sound", "Sound init successful using audio driver '%s'", SDL_GetCurrentAudioDriver());
-	}
-	else
-	{
-		log_error("sound", "Unable to open audio device (%s), waiting for one to become available", SDL_GetError());
-	}
+	OpenFirstDevice();
 	return 0;
-}
-
-int SDLCALL CSound::HandleAudioDeviceEvent(void *pUser, SDL_Event *pEvent)
-{
-	if((pEvent->type == SDL_AUDIODEVICEADDED || pEvent->type == SDL_AUDIODEVICEREMOVED) && !pEvent->adevice.iscapture)
-	{
-		static_cast<CSound *>(pUser)->m_DeviceChanged.store(true, std::memory_order_relaxed);
-	}
-	return 0;
-}
-
-bool CSound::OpenDevice(bool AllowFrequencyChange)
-{
-	dbg_assert(m_Device == 0, "Audio device already open");
-
-	SDL_AudioSpec FormatOut;
-	m_Device = SDL_OpenAudioDevice(nullptr, 0, &m_AudioSpec, &FormatOut, AllowFrequencyChange ? SDL_AUDIO_ALLOW_FREQUENCY_CHANGE : 0);
-	if(m_Device == 0)
-		return false;
-
-	if(AllowFrequencyChange)
-	{
-		// Samples are converted to this rate when they are loaded, so later devices are asked for it
-		m_MixingRate = FormatOut.freq;
-		m_AudioSpec.freq = m_MixingRate;
-	}
-	SDL_PauseAudioDevice(m_Device, m_DevicePaused ? 1 : 0);
-	return true;
-}
-
-void CSound::CloseDevice()
-{
-	if(m_Device == 0)
-		return;
-
-	SDL_CloseAudioDevice(m_Device);
-	m_Device = 0;
-}
-
-void CSound::UpdateDevice()
-{
-	if(!m_SoundEnabled)
-		return;
-
-	if(m_Device != 0)
-	{
-		if(SDL_GetAudioDeviceStatus(m_Device) != SDL_AUDIO_STOPPED)
-			return;
-		log_info("sound", "Audio device was disconnected");
-		CloseDevice();
-	}
-
-	// Opening the device when the system has none blocks for up to eight seconds
-	// in SDL's WASAPI backend, which would stall the main loop
-	if(SDL_GetNumAudioDevices(0) <= 0)
-		return;
-
-	if(!m_DeviceChanged.exchange(false, std::memory_order_relaxed))
-		return;
-
-	if(OpenDevice(false))
-	{
-		log_info("sound", "Audio device connected, using audio driver '%s'", SDL_GetCurrentAudioDriver());
-	}
 }
 
 bool CSound::HasAudioOutput() const
@@ -389,9 +288,7 @@ void CSound::Shutdown()
 	StopAll();
 
 	// Stop sound callback before freeing sample data
-	SDL_DelEventWatch(HandleAudioDeviceEvent, this);
-	CloseDevice();
-	SDL_QuitSubSystem(SDL_INIT_AUDIO);
+	ShutdownDevices();
 
 	const CLockScope LockScope(m_SoundLock);
 	for(auto &Sample : m_aSamples)
@@ -1163,24 +1060,6 @@ bool CSound::IsPlaying(int SampleId)
 	const CSample *pSample = &m_aSamples[SampleId];
 	dbg_assert(m_aSamples[SampleId].IsLoaded(), "Sample not loaded: %d", SampleId);
 	return std::any_of(std::begin(m_aVoices), std::end(m_aVoices), [pSample](const auto &Voice) { return Voice.m_pSample == pSample; });
-}
-
-void CSound::PauseAudioDevice()
-{
-	m_DevicePaused = true;
-	if(m_Device != 0)
-	{
-		SDL_PauseAudioDevice(m_Device, 1);
-	}
-}
-
-void CSound::UnpauseAudioDevice()
-{
-	m_DevicePaused = false;
-	if(m_Device != 0)
-	{
-		SDL_PauseAudioDevice(m_Device, 0);
-	}
 }
 
 IEngineSound *CreateEngineSound() { return new CSound; }

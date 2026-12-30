@@ -2626,6 +2626,8 @@ if(CLIENT)
     graphics_threaded_sprites.cpp
     input.cpp
     input.h
+    input_base.cpp
+    input_base.h
     input_terminal.cpp
     input_terminal.h
     keyboard.cpp
@@ -2645,6 +2647,7 @@ if(CLIENT)
     smooth_time.h
     sound.cpp
     sound.h
+    sound_device.cpp
     sqlite.cpp
     steam.cpp
     terminal/terminal.cpp

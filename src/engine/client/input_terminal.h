@@ -1,18 +1,24 @@
 #ifndef ENGINE_CLIENT_INPUT_TERMINAL_H
 #define ENGINE_CLIENT_INPUT_TERMINAL_H
 
-#include "input.h"
-
 #include <engine/client/terminal/terminal_held_keys.h>
 #include <engine/client/terminal/terminal_input.h>
 
 #include <string>
 #include <vector>
 
+#if defined(CONF_TTY_ONLY)
+#include "input_base.h"
+using CTerminalInputBase = CInputBase;
+#else
+#include "input.h"
+using CTerminalInputBase = CInput; // for controllers
+#endif
+
 class IEngineTerminal;
 
-// Uses the keyboard and mouse of the terminal, SDL is only used for controllers
-class CInput_Terminal : public CInput
+// Uses the keyboard and mouse of the terminal
+class CInput_Terminal : public CTerminalInputBase
 {
 	IEngineTerminal *m_pTerminal;
 	std::vector<CTerminalEvent> m_vEvents;
@@ -37,13 +43,12 @@ public:
 	explicit CInput_Terminal(IEngineTerminal *pTerminal) :
 		m_pTerminal(pTerminal) {}
 
-	void Init() override;
 	int Update() override;
 	void Clear() override;
 
-	bool ModifierIsPressed() const override { return CInput::ModifierIsPressed() || (m_FrameModifiers & (TerminalModifier::CTRL | TerminalModifier::SUPER)) != 0; }
-	bool ShiftIsPressed() const override { return CInput::ShiftIsPressed() || (m_FrameModifiers & TerminalModifier::SHIFT) != 0; }
-	bool AltIsPressed() const override { return CInput::AltIsPressed() || (m_FrameModifiers & TerminalModifier::ALT) != 0; }
+	bool ModifierIsPressed() const override { return CTerminalInputBase::ModifierIsPressed() || (m_FrameModifiers & (TerminalModifier::CTRL | TerminalModifier::SUPER)) != 0; }
+	bool ShiftIsPressed() const override { return CTerminalInputBase::ShiftIsPressed() || (m_FrameModifiers & TerminalModifier::SHIFT) != 0; }
+	bool AltIsPressed() const override { return CTerminalInputBase::AltIsPressed() || (m_FrameModifiers & TerminalModifier::ALT) != 0; }
 
 	bool ReportsKeyRelease() const override;
 	void HoldKey(int Key) override { m_HeldKeys.Hold(Key); }

@@ -7,10 +7,10 @@
 
 #include <engine/sound.h>
 
-#include <SDL_audio.h>
-#include <SDL_events.h>
-
 #include <atomic>
+#include <cstdint>
+
+union SDL_Event;
 
 struct CSample
 {
@@ -70,8 +70,8 @@ class CSound : public IEngineSound
 	};
 
 	bool m_SoundEnabled = false;
-	SDL_AudioSpec m_AudioSpec = {};
-	SDL_AudioDeviceID m_Device = 0;
+	uint32_t m_DeviceFrames = 0;
+	uint32_t m_Device = 0; // 0 if there is none
 	bool m_DevicePaused = false;
 	std::atomic<bool> m_DeviceChanged = false;
 	CLock m_SoundLock;
@@ -100,7 +100,10 @@ class CSound : public IEngineSound
 	CSample *AllocSample() REQUIRES(!m_SoundLock);
 	void RateConvert(CSample &Sample) const;
 
-	static int SDLCALL HandleAudioDeviceEvent(void *pUser, SDL_Event *pEvent);
+	static int HandleAudioDeviceEvent(void *pUser, SDL_Event *pEvent);
+	bool InitDevices();
+	void OpenFirstDevice();
+	void ShutdownDevices();
 	bool OpenDevice(bool AllowFrequencyChange);
 	void CloseDevice();
 	void UpdateDevice() REQUIRES(!m_SoundLock);

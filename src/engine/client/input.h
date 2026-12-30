@@ -3,9 +3,9 @@
 #ifndef ENGINE_CLIENT_INPUT_H
 #define ENGINE_CLIENT_INPUT_H
 
+#include "input_base.h"
+
 #include <engine/console.h>
-#include <engine/input.h>
-#include <engine/keys.h>
 
 #include <SDL_events.h>
 #include <SDL_joystick.h>
@@ -13,10 +13,9 @@
 #include <string>
 #include <vector>
 
-class IEngineGraphics;
 class IConfigManager;
 
-class CInput : public IEngineInput
+class CInput : public CInputBase
 {
 public:
 	class CJoystick : public IJoystick
@@ -57,11 +56,9 @@ public:
 	};
 
 protected:
-	IEngineGraphics *m_pGraphics;
 	IConsole *m_pConsole;
 	IConfigManager *m_pConfigManager;
 
-	IEngineGraphics *Graphics() const { return m_pGraphics; }
 	IConsole *Console() const { return m_pConsole; }
 
 	// joystick
@@ -74,28 +71,11 @@ protected:
 	static void ConchainJoystickGuidChanged(IConsole::IResult *pResult, void *pUserData, IConsole::FCommandCallback pfnCallback, void *pCallbackUserData);
 	float GetJoystickDeadzone();
 
-	bool m_InputGrabbed;
-
-	bool m_MouseFocus;
-
 	// IME support
 	std::string m_CompositionString;
 	int m_CompositionCursor;
 	std::vector<std::string> m_vCandidates;
 	int m_CandidateSelectedIndex;
-
-	// events
-	std::vector<CEvent> m_vInputEvents;
-	int64_t m_LastUpdate;
-	float m_UpdateTime;
-	void AddKeyEvent(int Key, int Flags);
-	void AddTextEvent(const char *pText);
-
-	// quick access to input
-	bool m_aCurrentKeyStates[KEY_LAST];
-	bool m_aFrameKeyStates[KEY_LAST];
-	uint32_t m_InputCounter;
-	std::vector<CTouchFingerState> m_vTouchFingerStates;
 
 	void HandleJoystickAxisMotionEvent(const SDL_JoyAxisEvent &Event);
 	void HandleJoystickButtonEvent(const SDL_JoyButtonEvent &Event);
@@ -109,8 +89,6 @@ protected:
 	void HandleTouchMotionEvent(const SDL_TouchFingerEvent &Event);
 	void HandleTextEditingEvent(const char *pText, int Start, int Length);
 
-	char m_aDropFile[IO_MAX_PATH_LENGTH];
-
 	void ProcessSystemMessage(SDL_SysWMmsg *pMsg);
 
 public:
@@ -120,16 +98,6 @@ public:
 	int Update() override;
 	void Shutdown() override;
 
-	void ConsumeEvents(std::function<void(const CEvent &Event)> Consumer) const override;
-	void Clear() override;
-	float GetUpdateTime() const override;
-
-	bool ModifierIsPressed() const override { return KeyIsPressed(KEY_LCTRL) || KeyIsPressed(KEY_RCTRL) || KeyIsPressed(KEY_LGUI) || KeyIsPressed(KEY_RGUI); }
-	bool ShiftIsPressed() const override { return KeyIsPressed(KEY_LSHIFT) || KeyIsPressed(KEY_RSHIFT); }
-	bool AltIsPressed() const override { return KeyIsPressed(KEY_LALT) || KeyIsPressed(KEY_RALT); }
-	bool KeyIsPressed(int Key) const override;
-	bool KeyPress(int Key) const override;
-	int FindKeyByName(const char *pKeyName) const override;
 	bool ReportsKeyRelease() const override { return true; }
 	void HoldKey(int Key) override {}
 	void ReleaseHeldKey(int Key) override {}
@@ -145,9 +113,6 @@ public:
 	bool MouseIsAbsolute() const override { return false; }
 	vec2 NativeMousePos() const override;
 	bool NativeMousePressed(int Index) const override;
-
-	const std::vector<CTouchFingerState> &TouchFingerStates() const override;
-	void ClearTouchDeltas() override;
 
 	std::string GetClipboardText() override;
 	void SetClipboardText(const char *pText) override;

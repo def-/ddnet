@@ -10,8 +10,6 @@
 #include <engine/shared/config.h>
 #include <engine/shared/protocol.h>
 
-#include <SDL_hints.h>
-
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -67,16 +65,9 @@ static bool IsMouseKey(int Key)
 	return Key >= KEY_MOUSE_1 && Key <= KEY_MOUSE_9;
 }
 
-void CInput_Terminal::Init()
-{
-	// There is no window that could be focused
-	SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
-	CInput::Init();
-}
-
 int CInput_Terminal::Update()
 {
-	if(CInput::Update() != 0 || m_pTerminal->QuitRequested())
+	if(CTerminalInputBase::Update() != 0 || m_pTerminal->QuitRequested())
 		return 1;
 
 	if(m_pTerminal->UpdateSize())
@@ -151,7 +142,7 @@ int CInput_Terminal::Update()
 
 void CInput_Terminal::Clear()
 {
-	CInput::Clear();
+	CTerminalInputBase::Clear();
 	m_pTerminal->SetTypedCharacter(0);
 	m_FrameModifiers = 0;
 }

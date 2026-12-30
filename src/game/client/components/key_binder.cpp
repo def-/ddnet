@@ -84,7 +84,11 @@ CKeyBinder::CKeyReaderResult CKeyBinder::DoKeyReader(CButtonContainer *pReaderBu
 		GameClient()->m_Binds.GetKeyBindName(Result.m_Bind.m_Key, Result.m_Bind.m_ModifierMask, aBuf, sizeof(aBuf));
 	}
 
-	const ColorRGBA Color = m_pKeyReaderId == pReaderButton && m_TakeKey ? ColorRGBA(0.0f, 1.0f, 0.0f, 0.4f) : ColorRGBA(1.0f, 1.0f, 1.0f, 0.5f * Ui()->ButtonColorMul(pReaderButton));
+	ColorRGBA Color = ColorRGBA(1.0f, 1.0f, 1.0f, 0.5f * Ui()->ButtonColorMul(pReaderButton));
+	if(m_pKeyReaderId == pReaderButton && m_TakeKey)
+		Color = ColorRGBA(0.0f, 1.0f, 0.0f, 0.4f);
+	else if(Ui()->InTerminal())
+		Color = Ui()->HotItem() == pReaderButton ? Ui()->AccentColor() : Ui()->TerminalInputColor(false, false);
 	KeyReaderButton.Draw(Color, IGraphics::CORNER_L, 5.0f);
 	CUIRect Label;
 	KeyReaderButton.HMargin(1.0f, &Label);

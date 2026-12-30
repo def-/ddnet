@@ -89,6 +89,7 @@ void CMenus::RenderSettingsTee(CUIRect MainView)
 	}
 
 	const float EyeButtonSize = 40.0f;
+	const float EyeButtonSpacing = Ui()->InTerminal() ? 10.0f : 5.0f;
 	const bool RenderEyesBelow = MainView.w < 750.0f;
 	CUIRect YourSkin, Checkboxes, SkinPrefix, Eyes, Button, Label;
 	MainView.HSplitTop(90.0f, &YourSkin, &MainView);
@@ -98,11 +99,11 @@ void CMenus::RenderSettingsTee(CUIRect MainView)
 		Checkboxes.VSplitLeft(MainView.w * 0.35f, &Checkboxes, &SkinPrefix);
 		MainView.HSplitTop(5.0f, nullptr, &MainView);
 		MainView.HSplitTop(EyeButtonSize, &Eyes, &MainView);
-		Eyes.VSplitRight(EyeButtonSize * (float)NUM_EMOTES + 5.0f * (float)(NUM_EMOTES - 1), nullptr, &Eyes);
+		Eyes.VSplitRight(EyeButtonSize * (float)NUM_EMOTES + EyeButtonSpacing * (float)(NUM_EMOTES - 1), nullptr, &Eyes);
 	}
 	else
 	{
-		YourSkin.VSplitRight(3 * EyeButtonSize + 2 * 5.0f, &YourSkin, &Eyes);
+		YourSkin.VSplitRight(3 * EyeButtonSize + 2 * EyeButtonSpacing, &YourSkin, &Eyes);
 		const float RemainderWidth = YourSkin.w;
 		YourSkin.VSplitLeft(RemainderWidth * 0.4f, &YourSkin, &Checkboxes);
 		Checkboxes.VSplitLeft(RemainderWidth * 0.35f, &Checkboxes, &SkinPrefix);
@@ -304,7 +305,7 @@ void CMenus::RenderSettingsTee(CUIRect MainView)
 		for(int CurrentEyeEmote = 0; CurrentEyeEmote < NUM_EMOTES; CurrentEyeEmote++)
 		{
 			EyesRow.VSplitLeft(EyeButtonSize, &Button, &EyesRow);
-			EyesRow.VSplitLeft(5.0f, nullptr, &EyesRow);
+			EyesRow.VSplitLeft(EyeButtonSpacing, nullptr, &EyesRow);
 			if(!RenderEyesBelow && (CurrentEyeEmote + 1) % 3 == 0)
 			{
 				Eyes.HSplitTop(5.0f, nullptr, &Eyes);
@@ -354,7 +355,7 @@ void CMenus::RenderSettingsTee(CUIRect MainView)
 	QuickSearch.VSplitLeft(220.0f, &QuickSearch, &DatabaseButton);
 	DatabaseButton.VSplitLeft(10.0f, nullptr, &DatabaseButton);
 	DatabaseButton.VSplitLeft(150.0f, &DatabaseButton, &DirectoryButton);
-	DirectoryButton.VSplitRight(175.0f, nullptr, &DirectoryButton);
+	DirectoryButton.VSplitRight(Ui()->InTerminal() ? 220.0f : 175.0f, nullptr, &DirectoryButton);
 	DirectoryButton.VSplitRight(25.0f, &DirectoryButton, &RefreshButton);
 	DirectoryButton.VSplitRight(10.0f, &DirectoryButton, nullptr);
 
@@ -402,7 +403,7 @@ void CMenus::RenderSettingsTee(CUIRect MainView)
 			if(NameMatch.has_value())
 			{
 				const auto [MatchStart, MatchLength] = NameMatch.value();
-				Props.m_vColorSplits.emplace_back(MatchStart, MatchLength, ColorRGBA(0.4f, 0.4f, 1.0f, 1.0f));
+				Props.m_vColorSplits.emplace_back(MatchStart, MatchLength, Ui()->HighlightedTextColor());
 			}
 			Ui()->DoLabel(&Label, pSkinContainer->Name(), 12.0f, TEXTALIGN_ML, Props);
 		}

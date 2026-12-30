@@ -489,8 +489,40 @@ void CMenus::PopupConfirmOpenWiki()
 	Client()->ViewLink(Localize("https://wiki.ddnet.org/wiki/Touch_controls"));
 }
 
+void CMenus::DoPlayerToggles(int ClientId, const CUIRect &Chat, const CUIRect &Emoticons, const CUIRect &Friend)
+{
+	static char s_aaButtonIds[MAX_CLIENTS][3] = {{0}};
+	CGameClient::CClientData &Client = GameClient()->m_aClients[ClientId];
+	const bool OnlyFriends = g_Config.m_ClShowChatFriends && !Client.m_Friend;
+
+	// ignore chat button
+	if(DoButton_Toggle(&s_aaButtonIds[ClientId][0], OnlyFriends || Client.m_ChatIgnore, &Chat, !OnlyFriends))
+		Client.m_ChatIgnore ^= 1;
+
+	// ignore emoticon button
+	if(DoButton_Toggle(&s_aaButtonIds[ClientId][1], OnlyFriends || Client.m_EmoticonIgnore, &Emoticons, !OnlyFriends))
+		Client.m_EmoticonIgnore ^= 1;
+
+	// friend button
+	if(DoButton_Toggle(&s_aaButtonIds[ClientId][2], Client.m_Friend, &Friend, true))
+	{
+		if(Client.m_Friend)
+			GameClient()->Friends()->RemoveFriend(Client.m_aName, Client.m_aClan);
+		else
+			GameClient()->Friends()->AddFriend(Client.m_aName, Client.m_aClan);
+
+		GameClient()->Client()->ServerBrowserUpdate();
+	}
+}
+
 void CMenus::RenderPlayers(CUIRect MainView)
 {
+	if(Ui()->InTerminal())
+	{
+		RenderTerminalPlayers(MainView);
+		return;
+	}
+
 	CUIRect Button, Button2, ButtonBar, PlayerList, Player;
 	MainView.Draw(ms_ColorTabbarActive, IGraphics::CORNER_B, 10.0f);
 
@@ -535,7 +567,7 @@ void CMenus::RenderPlayers(CUIRect MainView)
 	s_ListBox.DoStart(24.0f, TotalPlayers, 1, 3, -1, &PlayerList);
 
 	// options
-	static char s_aPlayerIds[MAX_CLIENTS][4] = {{0}};
+	static char s_aTeeIds[MAX_CLIENTS] = {0};
 
 	for(int i = 0, Count = 0; i < MAX_CLIENTS; ++i)
 	{
@@ -546,7 +578,7 @@ void CMenus::RenderPlayers(CUIRect MainView)
 		if(Index == GameClient()->m_Snap.m_LocalClientId)
 			continue;
 
-		CGameClient::CClientData &CurrentClient = GameClient()->m_aClients[Index];
+		const CGameClient::CClientData &CurrentClient = GameClient()->m_aClients[Index];
 		const CListboxItem Item = s_ListBox.DoNextItem(&CurrentClient);
 
 		Count++;
@@ -567,8 +599,8 @@ void CMenus::RenderPlayers(CUIRect MainView)
 		TeeInfo.m_Size = Button.h;
 
 		RenderTools()->RenderIdleTeeAtCenter(&TeeInfo, vec2(Button.x + Button.h / 2, Button.y + Button.h / 2));
-		Ui()->DoButtonLogic(&s_aPlayerIds[Index][3], 0, &Button, BUTTONFLAG_NONE);
-		Ui()->DoToolTip(&s_aPlayerIds[Index][3], &Button, CurrentClient.m_aSkinName);
+		Ui()->DoButtonLogic(&s_aTeeIds[Index], 0, &Button, BUTTONFLAG_NONE);
+		Ui()->DoToolTip(&s_aTeeIds[Index], &Button, CurrentClient.m_aSkinName);
 
 		Player.HSplitTop(1.5f, nullptr, &Player);
 		Player.VSplitMid(&Player, &Button);
@@ -580,66 +612,62 @@ void CMenus::RenderPlayers(CUIRect MainView)
 		GameClient()->m_CountryFlags.Render(CurrentClient.m_Country, ColorRGBA(1.0f, 1.0f, 1.0f, 0.5f),
 			Button2.x, Button2.y + Button2.h / 2.0f - 0.75f * Button2.h / 2.0f, 1.5f * Button2.h, 0.75f * Button2.h);
 
-		// ignore chat button
 		Row.HMargin(2.0f, &Row);
-		Row.VSplitLeft(Width, &Button, &Row);
-		Button.VSplitLeft((Width - Button.h) / 4.0f, nullptr, &Button);
-		Button.VSplitLeft(Button.h, &Button, nullptr);
-		if(g_Config.m_ClShowChatFriends && !CurrentClient.m_Friend)
-			DoButton_Toggle(&s_aPlayerIds[Index][0], 1, &Button, false);
-		else if(DoButton_Toggle(&s_aPlayerIds[Index][0], CurrentClient.m_ChatIgnore, &Button, true))
-			CurrentClient.m_ChatIgnore ^= 1;
-
-		// ignore emoticon button
-		Row.VSplitLeft(30.0f, nullptr, &Row);
-		Row.VSplitLeft(Width, &Button, &Row);
-		Button.VSplitLeft((Width - Button.h) / 4.0f, nullptr, &Button);
-		Button.VSplitLeft(Button.h, &Button, nullptr);
-		if(g_Config.m_ClShowChatFriends && !CurrentClient.m_Friend)
-			DoButton_Toggle(&s_aPlayerIds[Index][1], 1, &Button, false);
-		else if(DoButton_Toggle(&s_aPlayerIds[Index][1], CurrentClient.m_EmoticonIgnore, &Button, true))
-			CurrentClient.m_EmoticonIgnore ^= 1;
-
-		// friend button
-		Row.VSplitLeft(10.0f, nullptr, &Row);
-		Row.VSplitLeft(Width, &Button, &Row);
-		Button.VSplitLeft((Width - Button.h) / 4.0f, nullptr, &Button);
-		Button.VSplitLeft(Button.h, &Button, nullptr);
-		if(DoButton_Toggle(&s_aPlayerIds[Index][2], CurrentClient.m_Friend, &Button, true))
+		CUIRect aToggles[3];
+		const float aSpaces[] = {0.0f, 30.0f, 10.0f};
+		for(size_t Toggle = 0; Toggle < std::size(aToggles); Toggle++)
 		{
-			if(CurrentClient.m_Friend)
-				GameClient()->Friends()->RemoveFriend(CurrentClient.m_aName, CurrentClient.m_aClan);
-			else
-				GameClient()->Friends()->AddFriend(CurrentClient.m_aName, CurrentClient.m_aClan);
-
-			GameClient()->Client()->ServerBrowserUpdate();
+			Row.VSplitLeft(aSpaces[Toggle], nullptr, &Row);
+			Row.VSplitLeft(Width, &Button, &Row);
+			Button.VSplitLeft((Width - Button.h) / 4.0f, nullptr, &Button);
+			Button.VSplitLeft(Button.h, &aToggles[Toggle], nullptr);
 		}
+		DoPlayerToggles(Index, aToggles[0], aToggles[1], aToggles[2]);
 	}
 
 	s_ListBox.DoEnd();
 }
 
+void CMenus::RenderServerInfoSection(CUIRect *pSection, const char *pTitle) const
+{
+	if(Ui()->InTerminal())
+	{
+		Ui()->DrawTerminalFrame(pSection, ColorRGBA(0.0f, 0.0f, 0.0f, 0.0f), ColorRGBA(1.0f, 1.0f, 1.0f, 0.35f), pTitle, nullptr);
+		pSection->Margin(20.0f, pSection);
+		return;
+	}
+
+	pSection->Draw(ColorRGBA(1.0f, 1.0f, 1.0f, 0.25f), IGraphics::CORNER_ALL, 10.0f);
+	pSection->Margin(10.0f, pSection);
+
+	CUIRect Title;
+	pSection->HSplitTop(32.0f, &Title, pSection);
+	pSection->HSplitTop(5.0f, nullptr, pSection);
+	Ui()->DoLabel(&Title, pTitle, 32.0f, TEXTALIGN_ML);
+}
+
 void CMenus::RenderServerInfo(CUIRect MainView)
 {
-	const float FontSizeTitle = 32.0f;
-	const float FontSizeBody = 20.0f;
+	const float FontSizeBody = Ui()->InTerminal() ? 16.0f : 20.0f;
+	const auto &&DoInfo = [&](const CUIRect *pLabel, const char *pText) {
+		SLabelProperties Props;
+		const char *pNameEnd = str_find(pText, ": ");
+		if(Ui()->InTerminal() && pNameEnd != nullptr)
+			Props.m_vColorSplits.emplace_back(0, pNameEnd - pText + 1, ColorRGBA(1.0f, 1.0f, 1.0f, 0.6f));
+		Ui()->DoLabel(pLabel, pText, FontSizeBody, TEXTALIGN_ML, Props);
+	};
 
 	const CServerInfo &CurrentServerInfo = Client()->ServerInfo();
 
 	CUIRect ServerInfo, GameInfo, Motd;
 	MainView.Draw(ms_ColorTabbarActive, IGraphics::CORNER_B, 10.0f);
 	MainView.Margin(10.0f, &MainView);
-	MainView.HSplitMid(&ServerInfo, &Motd, 10.0f);
+	MainView.HSplitMid(&ServerInfo, &Motd, Ui()->InTerminal() ? 0.0f : 10.0f);
 	ServerInfo.VSplitMid(&ServerInfo, &GameInfo, 10.0f);
 
-	ServerInfo.Draw(ColorRGBA(1.0f, 1.0f, 1.0f, 0.25f), IGraphics::CORNER_ALL, 10.0f);
-	ServerInfo.Margin(10.0f, &ServerInfo);
+	RenderServerInfoSection(&ServerInfo, Localize("Server info"));
 
 	CUIRect Label;
-	ServerInfo.HSplitTop(FontSizeTitle, &Label, &ServerInfo);
-	ServerInfo.HSplitTop(5.0f, nullptr, &ServerInfo);
-	Ui()->DoLabel(&Label, Localize("Server info"), FontSizeTitle, TEXTALIGN_ML);
-
 	ServerInfo.HSplitTop(FontSizeBody, &Label, &ServerInfo);
 	ServerInfo.HSplitTop(FontSizeBody, nullptr, &ServerInfo);
 	Ui()->DoLabel(&Label, CurrentServerInfo.m_aName, FontSizeBody, TEXTALIGN_ML);
@@ -647,32 +675,35 @@ void CMenus::RenderServerInfo(CUIRect MainView)
 	ServerInfo.HSplitTop(FontSizeBody, &Label, &ServerInfo);
 	char aBuf[256];
 	str_format(aBuf, sizeof(aBuf), "%s: %s", Localize("Address"), CurrentServerInfo.m_aAddress);
-	Ui()->DoLabel(&Label, aBuf, FontSizeBody, TEXTALIGN_ML);
+	DoInfo(&Label, aBuf);
 
 	if(GameClient()->m_Snap.m_pLocalInfo)
 	{
 		ServerInfo.HSplitTop(FontSizeBody, &Label, &ServerInfo);
 		str_format(aBuf, sizeof(aBuf), "%s: %d", Localize("Ping"), GameClient()->m_Snap.m_pLocalInfo->m_Latency);
-		Ui()->DoLabel(&Label, aBuf, FontSizeBody, TEXTALIGN_ML);
+		DoInfo(&Label, aBuf);
 	}
 
 	ServerInfo.HSplitTop(FontSizeBody, &Label, &ServerInfo);
 	str_format(aBuf, sizeof(aBuf), "%s: %s", Localize("Version"), CurrentServerInfo.m_aVersion);
-	Ui()->DoLabel(&Label, aBuf, FontSizeBody, TEXTALIGN_ML);
+	DoInfo(&Label, aBuf);
 
 	ServerInfo.HSplitTop(FontSizeBody, &Label, &ServerInfo);
 	str_format(aBuf, sizeof(aBuf), "%s: %s", Localize("Password"), CurrentServerInfo.m_Flags & SERVER_FLAG_PASSWORD ? Localize("Yes") : Localize("No"));
-	Ui()->DoLabel(&Label, aBuf, FontSizeBody, TEXTALIGN_ML);
+	DoInfo(&Label, aBuf);
 
 	const CCommunity *pCommunity = ServerBrowser()->Community(CurrentServerInfo.m_aCommunityId);
 	if(pCommunity != nullptr)
 	{
 		ServerInfo.HSplitTop(FontSizeBody, &Label, &ServerInfo);
-		str_format(aBuf, sizeof(aBuf), "%s:", Localize("Community"));
-		Ui()->DoLabel(&Label, aBuf, FontSizeBody, TEXTALIGN_ML);
+		if(Ui()->InTerminal())
+			str_format(aBuf, sizeof(aBuf), "%s: %s", Localize("Community"), pCommunity->Name());
+		else
+			str_format(aBuf, sizeof(aBuf), "%s:", Localize("Community"));
+		DoInfo(&Label, aBuf);
 
 		const CCommunityIcon *pIcon = m_CommunityIcons.Find(pCommunity->Id());
-		if(pIcon != nullptr)
+		if(pIcon != nullptr && !Ui()->InTerminal())
 		{
 			Label.VSplitLeft(TextRender()->TextWidth(FontSizeBody, aBuf) + 8.0f, nullptr, &Label);
 			Label.VSplitLeft(2.0f * Label.h, &Label, nullptr);
@@ -720,20 +751,15 @@ void CMenus::RenderServerInfo(CUIRect MainView)
 		}
 	}
 
-	GameInfo.Draw(ColorRGBA(1.0f, 1.0f, 1.0f, 0.25f), IGraphics::CORNER_ALL, 10.0f);
-	GameInfo.Margin(10.0f, &GameInfo);
-
-	GameInfo.HSplitTop(FontSizeTitle, &Label, &GameInfo);
-	GameInfo.HSplitTop(5.0f, nullptr, &GameInfo);
-	Ui()->DoLabel(&Label, Localize("Game info"), FontSizeTitle, TEXTALIGN_ML);
+	RenderServerInfoSection(&GameInfo, Localize("Game info"));
 
 	GameInfo.HSplitTop(FontSizeBody, &Label, &GameInfo);
 	str_format(aBuf, sizeof(aBuf), "%s: %s", Localize("Game type"), CurrentServerInfo.m_aGameType);
-	Ui()->DoLabel(&Label, aBuf, FontSizeBody, TEXTALIGN_ML);
+	DoInfo(&Label, aBuf);
 
 	GameInfo.HSplitTop(FontSizeBody, &Label, &GameInfo);
 	str_format(aBuf, sizeof(aBuf), "%s: %s", Localize("Map"), CurrentServerInfo.m_aMap);
-	Ui()->DoLabel(&Label, aBuf, FontSizeBody, TEXTALIGN_ML);
+	DoInfo(&Label, aBuf);
 
 	const auto *pGameInfoObj = GameClient()->m_Snap.m_pGameInfoObj;
 	if(pGameInfoObj)
@@ -742,21 +768,21 @@ void CMenus::RenderServerInfo(CUIRect MainView)
 		{
 			GameInfo.HSplitTop(FontSizeBody, &Label, &GameInfo);
 			str_format(aBuf, sizeof(aBuf), "%s: %d", Localize("Score limit"), pGameInfoObj->m_ScoreLimit);
-			Ui()->DoLabel(&Label, aBuf, FontSizeBody, TEXTALIGN_ML);
+			DoInfo(&Label, aBuf);
 		}
 
 		if(pGameInfoObj->m_TimeLimit)
 		{
 			GameInfo.HSplitTop(FontSizeBody, &Label, &GameInfo);
 			str_format(aBuf, sizeof(aBuf), Localize("Time limit: %d min"), pGameInfoObj->m_TimeLimit);
-			Ui()->DoLabel(&Label, aBuf, FontSizeBody, TEXTALIGN_ML);
+			DoInfo(&Label, aBuf);
 		}
 
 		if(pGameInfoObj->m_RoundCurrent && pGameInfoObj->m_RoundNum)
 		{
 			GameInfo.HSplitTop(FontSizeBody, &Label, &GameInfo);
 			str_format(aBuf, sizeof(aBuf), Localize("Round %d/%d"), pGameInfoObj->m_RoundCurrent, pGameInfoObj->m_RoundNum);
-			Ui()->DoLabel(&Label, aBuf, FontSizeBody, TEXTALIGN_ML);
+			DoInfo(&Label, aBuf);
 		}
 	}
 
@@ -797,12 +823,12 @@ void CMenus::RenderServerInfo(CUIRect MainView)
 		else
 			str_format(aBuf, sizeof(aBuf), "%s: %s", Localize("Teams"), pTeamMode);
 		GameInfo.HSplitTop(FontSizeBody, &Label, &GameInfo);
-		Ui()->DoLabel(&Label, aBuf, FontSizeBody, TEXTALIGN_ML);
+		DoInfo(&Label, aBuf);
 	}
 
 	GameInfo.HSplitTop(FontSizeBody, &Label, &GameInfo);
 	str_format(aBuf, sizeof(aBuf), "%s: %d/%d", Localize("Players"), GameClient()->m_Snap.m_NumPlayers, CurrentServerInfo.m_MaxClients);
-	Ui()->DoLabel(&Label, aBuf, FontSizeBody, TEXTALIGN_ML);
+	DoInfo(&Label, aBuf);
 
 	RenderServerInfoMotd(Motd);
 }
@@ -810,13 +836,7 @@ void CMenus::RenderServerInfo(CUIRect MainView)
 void CMenus::RenderServerInfoMotd(CUIRect Motd)
 {
 	const float MotdFontSize = 16.0f;
-	Motd.Draw(ColorRGBA(1.0f, 1.0f, 1.0f, 0.25f), IGraphics::CORNER_ALL, 10.0f);
-	Motd.Margin(10.0f, &Motd);
-
-	CUIRect MotdHeader;
-	Motd.HSplitTop(2.0f * MotdFontSize, &MotdHeader, &Motd);
-	Motd.HSplitTop(5.0f, nullptr, &Motd);
-	Ui()->DoLabel(&MotdHeader, Localize("MOTD"), 2.0f * MotdFontSize, TEXTALIGN_ML);
+	RenderServerInfoSection(&Motd, Localize("MOTD"));
 
 	if(!GameClient()->m_Motd.ServerMotd()[0])
 		return;
@@ -926,7 +946,7 @@ bool CMenus::RenderServerControlKick(CUIRect MainView, bool FilterSpectators, bo
 			continue;
 
 		CUIRect TeeRect, Label;
-		Item.m_Rect.VSplitLeft(Item.m_Rect.h, &TeeRect, &Label);
+		Item.m_Rect.VSplitLeft(Ui()->InTerminal() ? 30.0f : Item.m_Rect.h, &TeeRect, &Label);
 
 		CTeeRenderInfo TeeInfo = GameClient()->m_aClients[aPlayerIds[i]].m_RenderInfo;
 		TeeInfo.m_Size = TeeRect.h;
@@ -955,9 +975,14 @@ void CMenus::RenderServerControl(CUIRect MainView)
 
 	// render background
 	CUIRect Bottom, RconExtension, TabBar, Button;
-	MainView.HSplitTop(20.0f, &Bottom, &MainView);
-	Bottom.Draw(ms_ColorTabbarActive, IGraphics::CORNER_NONE, 0.0f);
+	if(!Ui()->InTerminal())
+	{
+		MainView.HSplitTop(20.0f, &Bottom, &MainView);
+		Bottom.Draw(ms_ColorTabbarActive, IGraphics::CORNER_NONE, 0.0f);
+	}
 	MainView.HSplitTop(20.0f, &TabBar, &MainView);
+	if(Ui()->InTerminal())
+		TabBar.Draw(CUi::TERMINAL_POPUP_COLOR, IGraphics::CORNER_NONE, 0.0f);
 	MainView.Draw(ms_ColorTabbarActive, IGraphics::CORNER_B, 10.0f);
 	MainView.Margin(10.0f, &MainView);
 
@@ -980,7 +1005,7 @@ void CMenus::RenderServerControl(CUIRect MainView)
 		s_ControlPage = EServerControlTab::SPECVOTE;
 
 	// render page
-	MainView.HSplitBottom(ms_ButtonHeight + 5 * 2, &MainView, &Bottom);
+	MainView.HSplitBottom(Ui()->InTerminal() ? 20.0f : ms_ButtonHeight + 5 * 2, &MainView, &Bottom);
 	Bottom.HMargin(5.0f, &Bottom);
 	Bottom.HSplitTop(5.0f, nullptr, &Bottom);
 
@@ -1154,34 +1179,43 @@ void CMenus::RenderInGameNetwork(CUIRect MainView)
 	CUIRect TabBar, Button;
 	MainView.HSplitTop(24.0f, &TabBar, &MainView);
 
+	const bool InTerminal = Ui()->InTerminal();
+	if(InTerminal)
+		TabBar.Draw(CUi::TERMINAL_POPUP_COLOR, IGraphics::CORNER_NONE, 0.0f);
+	const auto &&TabLabel = [&](const char *pIcon, const char *pText) { return InTerminal ? pText : pIcon; };
+	const auto &&TabWidth = [&](const char *pText) { return InTerminal ? TextRender()->TextWidth(16.0f, pText) + 20.0f : 75.0f; };
+
 	int NewPage = g_Config.m_UiPage;
 
 	TextRender()->SetFontPreset(EFontPreset::ICON_FONT);
 	TextRender()->SetRenderFlags(ETextRenderFlags::TEXT_RENDER_FLAG_ONLY_ADVANCE_WIDTH | ETextRenderFlags::TEXT_RENDER_FLAG_NO_X_BEARING | ETextRenderFlags::TEXT_RENDER_FLAG_NO_Y_BEARING | ETextRenderFlags::TEXT_RENDER_FLAG_NO_PIXEL_ALIGNMENT | ETextRenderFlags::TEXT_RENDER_FLAG_NO_OVERSIZE);
 
-	TabBar.VSplitLeft(75.0f, &Button, &TabBar);
+	TabBar.VSplitLeft(TabWidth(Localize("Internet")), &Button, &TabBar);
 	static CButtonContainer s_InternetButton;
-	if(DoButton_MenuTab(&s_InternetButton, FontIcon::EARTH_AMERICAS, g_Config.m_UiPage == PAGE_INTERNET, &Button, IGraphics::CORNER_NONE))
+	if(DoButton_MenuTab(&s_InternetButton, TabLabel(FontIcon::EARTH_AMERICAS, Localize("Internet")), g_Config.m_UiPage == PAGE_INTERNET, &Button, IGraphics::CORNER_NONE))
 	{
 		NewPage = PAGE_INTERNET;
 	}
-	Ui()->DoToolTip(&s_InternetButton, &Button, Localize("Internet"));
+	if(!InTerminal)
+		Ui()->DoToolTip(&s_InternetButton, &Button, Localize("Internet"));
 
-	TabBar.VSplitLeft(75.0f, &Button, &TabBar);
+	TabBar.VSplitLeft(TabWidth(Localize("LAN")), &Button, &TabBar);
 	static CButtonContainer s_LanButton;
-	if(DoButton_MenuTab(&s_LanButton, FontIcon::NETWORK_WIRED, g_Config.m_UiPage == PAGE_LAN, &Button, IGraphics::CORNER_NONE))
+	if(DoButton_MenuTab(&s_LanButton, TabLabel(FontIcon::NETWORK_WIRED, Localize("LAN")), g_Config.m_UiPage == PAGE_LAN, &Button, IGraphics::CORNER_NONE))
 	{
 		NewPage = PAGE_LAN;
 	}
-	Ui()->DoToolTip(&s_LanButton, &Button, Localize("LAN"));
+	if(!InTerminal)
+		Ui()->DoToolTip(&s_LanButton, &Button, Localize("LAN"));
 
-	TabBar.VSplitLeft(75.0f, &Button, &TabBar);
+	TabBar.VSplitLeft(TabWidth(Localize("Favorites")), &Button, &TabBar);
 	static CButtonContainer s_FavoritesButton;
-	if(DoButton_MenuTab(&s_FavoritesButton, FontIcon::STAR, g_Config.m_UiPage == PAGE_FAVORITES, &Button, IGraphics::CORNER_NONE))
+	if(DoButton_MenuTab(&s_FavoritesButton, TabLabel(FontIcon::STAR, Localize("Favorites")), g_Config.m_UiPage == PAGE_FAVORITES, &Button, IGraphics::CORNER_NONE))
 	{
 		NewPage = PAGE_FAVORITES;
 	}
-	Ui()->DoToolTip(&s_FavoritesButton, &Button, Localize("Favorites"));
+	if(!InTerminal)
+		Ui()->DoToolTip(&s_FavoritesButton, &Button, Localize("Favorites"));
 
 	const std::vector<const CCommunity *> vpFavoriteCommunities = ServerBrowser()->FavoriteCommunities();
 	const int MaxPage = PAGE_FAVORITES + vpFavoriteCommunities.size();
@@ -1191,13 +1225,13 @@ void CMenus::RenderInGameNetwork(CUIRect MainView)
 		(g_Config.m_UiPage >= PAGE_INTERNET && g_Config.m_UiPage <= MaxPage) &&
 		(m_MenuPage >= PAGE_INTERNET && m_MenuPage <= PAGE_FAVORITE_COMMUNITY_5))
 	{
-		if(Input()->KeyPress(KEY_RIGHT))
+		if(InTerminal ? Ui()->ConsumeHotkey(CUi::HOTKEY_RIGHT) : Input()->KeyPress(KEY_RIGHT))
 		{
 			NewPage = g_Config.m_UiPage + 1;
 			if(NewPage > MaxPage)
 				NewPage = PAGE_INTERNET;
 		}
-		if(Input()->KeyPress(KEY_LEFT))
+		if(InTerminal ? Ui()->ConsumeHotkey(CUi::HOTKEY_LEFT) : Input()->KeyPress(KEY_LEFT))
 		{
 			NewPage = g_Config.m_UiPage - 1;
 			if(NewPage < PAGE_INTERNET)
@@ -1210,13 +1244,14 @@ void CMenus::RenderInGameNetwork(CUIRect MainView)
 	static_assert(std::size(s_aFavoriteCommunityButtons) == (size_t)PAGE_FAVORITE_COMMUNITY_5 - PAGE_FAVORITE_COMMUNITY_1 + 1);
 	for(const CCommunity *pCommunity : vpFavoriteCommunities)
 	{
-		TabBar.VSplitLeft(75.0f, &Button, &TabBar);
+		TabBar.VSplitLeft(TabWidth(pCommunity->Name()), &Button, &TabBar);
 		const int Page = PAGE_FAVORITE_COMMUNITY_1 + FavoriteCommunityIndex;
-		if(DoButton_MenuTab(&s_aFavoriteCommunityButtons[FavoriteCommunityIndex], FontIcon::ELLIPSIS, g_Config.m_UiPage == Page, &Button, IGraphics::CORNER_NONE, nullptr, nullptr, nullptr, nullptr, 10.0f, m_CommunityIcons.Find(pCommunity->Id())))
+		if(DoButton_MenuTab(&s_aFavoriteCommunityButtons[FavoriteCommunityIndex], TabLabel(FontIcon::ELLIPSIS, pCommunity->Name()), g_Config.m_UiPage == Page, &Button, IGraphics::CORNER_NONE, nullptr, nullptr, nullptr, nullptr, 10.0f, InTerminal ? nullptr : m_CommunityIcons.Find(pCommunity->Id())))
 		{
 			NewPage = Page;
 		}
-		Ui()->DoToolTip(&s_aFavoriteCommunityButtons[FavoriteCommunityIndex], &Button, pCommunity->Name());
+		if(!InTerminal)
+			Ui()->DoToolTip(&s_aFavoriteCommunityButtons[FavoriteCommunityIndex], &Button, pCommunity->Name());
 
 		++FavoriteCommunityIndex;
 		if(FavoriteCommunityIndex >= std::size(s_aFavoriteCommunityButtons))
@@ -1357,7 +1392,8 @@ void CMenus::RenderGhost(CUIRect MainView)
 	// render background
 	MainView.Draw(ms_ColorTabbarActive, IGraphics::CORNER_B, 10.0f);
 
-	MainView.HSplitTop(10.0f, nullptr, &MainView);
+	const float BarAlpha = Ui()->InTerminal() ? 0.1f : 0.25f;
+	MainView.HSplitTop(Ui()->InTerminal() ? 0.0f : 10.0f, nullptr, &MainView);
 	MainView.HSplitBottom(5.0f, &MainView, nullptr);
 	MainView.VSplitLeft(5.0f, nullptr, &MainView);
 	MainView.VSplitRight(5.0f, &MainView, nullptr);
@@ -1369,7 +1405,7 @@ void CMenus::RenderGhost(CUIRect MainView)
 	View.HSplitBottom(28.0f, &View, &Status);
 
 	// split of the scrollbar
-	Headers.Draw(ColorRGBA(1, 1, 1, 0.25f), IGraphics::CORNER_T, 5.0f);
+	Headers.Draw(ColorRGBA(1, 1, 1, BarAlpha), IGraphics::CORNER_T, 5.0f);
 	Headers.VSplitRight(20.0f, &Headers, nullptr);
 
 	class CColumn
@@ -1403,7 +1439,7 @@ void CMenus::RenderGhost(CUIRect MainView)
 	// do layout
 	for(int i = 0; i < NumCols; i++)
 	{
-		Headers.VSplitLeft(s_aCols[i].m_Width, &s_aCols[i].m_Rect, &Headers);
+		Headers.VSplitLeft(Ui()->InTerminal() && s_aCols[i].m_Id == COL_DATE ? 200.0f : s_aCols[i].m_Width, &s_aCols[i].m_Rect, &Headers);
 
 		if(i + 1 < NumCols)
 			Headers.VSplitLeft(2, nullptr, &Headers);
@@ -1483,7 +1519,11 @@ void CMenus::RenderGhost(CUIRect MainView)
 
 			if(Id == COL_ACTIVE)
 			{
-				if(pGhost->Active())
+				if(pGhost->Active() && TextRender()->GraphicsLineHeight() > 0.0f)
+				{
+					Ui()->DoLabel(&Button, "✓", 12.0f, TEXTALIGN_MC);
+				}
+				else if(pGhost->Active())
 				{
 					Graphics()->WrapClamp();
 					Graphics()->TextureSet(GameClient()->m_EmoticonsSkin.m_aSpriteEmoticons[(SPRITE_OOP + 7) - SPRITE_OOP]);
@@ -1518,7 +1558,7 @@ void CMenus::RenderGhost(CUIRect MainView)
 
 	s_SelectedIndex = s_ListBox.DoEnd();
 
-	Status.Draw(ColorRGBA(1, 1, 1, 0.25f), IGraphics::CORNER_B, 5.0f);
+	Status.Draw(ColorRGBA(1, 1, 1, BarAlpha), IGraphics::CORNER_B, 5.0f);
 	Status.Margin(5.0f, &Status);
 
 	CUIRect Button;
@@ -1645,7 +1685,7 @@ void CMenus::RenderGhost(CUIRect MainView)
 void CMenus::RenderIngameHint()
 {
 	// With touch controls enabled there is a Close button in the menu and usually no Escape key available.
-	if(g_Config.m_ClTouchControls)
+	if(g_Config.m_ClTouchControls || Ui()->InTerminal())
 		return;
 
 	float Width = 300 * Graphics()->ScreenAspect();

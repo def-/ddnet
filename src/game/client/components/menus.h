@@ -49,6 +49,7 @@ public:
 
 	int DoButton_Toggle(const void *pId, int Checked, const CUIRect *pRect, bool Active, unsigned Flags = BUTTONFLAG_LEFT);
 	int DoButton_Menu(CButtonContainer *pButtonContainer, const char *pText, int Checked, const CUIRect *pRect, unsigned Flags = BUTTONFLAG_LEFT, const char *pImageName = nullptr, int Corners = IGraphics::CORNER_ALL, float Rounding = 5.0f, float FontFactor = 0.0f, ColorRGBA Color = ColorRGBA(1.0f, 1.0f, 1.0f, 0.5f), const void *pImageHotId = nullptr);
+	// Returns -1 if an inactive tab was selected with the arrow keys in a terminal
 	int DoButton_MenuTab(CButtonContainer *pButtonContainer, const char *pText, int Checked, const CUIRect *pRect, int Corners, SUIAnimator *pAnimator = nullptr, const ColorRGBA *pDefaultColor = nullptr, const ColorRGBA *pActiveColor = nullptr, const ColorRGBA *pHoverColor = nullptr, float EdgeRounding = 10.0f, const CCommunityIcon *pCommunityIcon = nullptr);
 
 	int DoButton_CheckBox_Common(const void *pId, const char *pText, const char *pBoxText, const CUIRect *pRect, unsigned Flags);
@@ -454,9 +455,32 @@ protected:
 	std::vector<CFriendItem> m_avFriends[NUM_FRIEND_TYPES];
 	const CFriendItem *m_pRemoveFriend = nullptr;
 
+	// found in menus_terminal.cpp
+	std::optional<bool> m_ToolBoxVisible;
+	std::optional<bool> m_DemoDetailsVisible;
+	bool TerminalShortcut(char Character) const;
+	void DrawTerminalCheckBox(const CUIRect *pRect, const char *pMark, bool Active, bool Hot, int Align) const;
+	void HandleBrowserShortcuts();
+	bool TerminalTabsFit(float Width, bool Online) const;
+	float TerminalTabWidth(float Width, const char *const *ppLabels, int NumLabels) const;
+	void RenderTerminalFlag(CUIRect *pRect, int CountryCode) const;
+	void RenderTerminalPlayers(CUIRect MainView);
+	void RenderTerminalDemoDetails(CUIRect View, const CDemoItem &Item) const;
+	void RenderTerminalDemoFrame(const CUIRect *pRect) const;
+	void RenderTerminalSeekBar(const CUIRect *pRect, bool Hot) const;
+	void RenderTerminalVideoProgress();
+	// Returns the space below the text including the lower line of the frame
+	CUIRect RenderTerminalPopup(CUIRect Screen, const char *pTitle, const char *pText);
+	void RenderTerminalHints(CUIRect Bar, IClient::EClientState ClientState);
+	const char *TerminalProblem() const;
+	void RenderTerminalProblem(CUIRect Screen) const;
+	void RenderSettingsTerminal(CUIRect MainView);
+
 	// found in menus.cpp
 	void Render();
 	void RenderPopupFullscreen(CUIRect Screen);
+	// Returns the space below the title
+	CUIRect RenderPopupBox(CUIRect Screen, float Margin, const char *pTitle, int TerminalRows);
 	void RenderPopupConnecting(CUIRect Screen);
 	void RenderPopupLoading(CUIRect Screen);
 #if defined(CONF_VIDEORECORDER)
@@ -486,6 +510,8 @@ protected:
 	void RenderDemoBrowser(CUIRect MainView);
 	void RenderDemoBrowserList(CUIRect ListView, bool &WasListboxItemActivated);
 	void RenderDemoBrowserDetails(CUIRect DetailsView);
+	const CDemoItem *SelectedDemo() const;
+	bool CanEditSelectedDemo() const;
 	void RenderDemoBrowserButtons(CUIRect ButtonsView, bool WasListboxItemActivated);
 	void PopupConfirmPlayDemo();
 	void PopupConfirmDeleteDemo();
@@ -508,7 +534,10 @@ protected:
 	void PopupCancelChangeSelectedButton();
 	void PopupConfirmTurnOffEditor();
 	void PopupConfirmOpenWiki();
+	void DoPlayerToggles(int ClientId, const CUIRect &Chat, const CUIRect &Emoticons, const CUIRect &Friend);
 	void RenderPlayers(CUIRect MainView);
+	// Renders the background and the title and removes them from the rect
+	void RenderServerInfoSection(CUIRect *pSection, const char *pTitle) const;
 	void RenderServerInfo(CUIRect MainView);
 	void RenderServerInfoMotd(CUIRect Motd);
 	void RenderServerControl(CUIRect MainView);
@@ -587,6 +616,7 @@ protected:
 	void RenderThemeSelection(CUIRect MainView);
 
 	// found in menus_settings_graphics.cpp
+	void DoGraphicsCheckBoxes(CUIRect *pView);
 	void RenderSettingsGraphics(CUIRect MainView);
 
 	// found in menus_settings_language.cpp
@@ -669,6 +699,7 @@ public:
 	bool IsInit() const { return m_IsInit; }
 
 	bool IsActive() const { return m_MenuActive; }
+	bool HidesHud() const;
 	void SetActive(bool Active);
 
 	void OnInterfacesInit(CGameClient *pClient) override;

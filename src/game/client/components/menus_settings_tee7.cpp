@@ -30,7 +30,7 @@ void CMenus::RenderSettingsTee7(CUIRect MainView)
 	MainView.HSplitBottom(5.0f, &MainView, nullptr);
 	Buttons.VSplitRight(25.0f, &Buttons, &RefreshButton);
 	Buttons.VSplitRight(10.0f, &Buttons, nullptr);
-	Buttons.VSplitRight(140.0f, &Buttons, &DirectoryButton);
+	Buttons.VSplitRight(Ui()->InTerminal() ? 180.0f : 140.0f, &Buttons, &DirectoryButton);
 	Buttons.VSplitLeft(220.0f, &QuickSearch, &Buttons);
 	Buttons.VSplitLeft(10.0f, nullptr, &Buttons);
 	Buttons.VSplitLeft(120.0f, &SaveDeleteButton, &Buttons);

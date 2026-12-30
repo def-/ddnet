@@ -69,6 +69,18 @@ void CImportantAlert::RenderImportantAlert()
 
 	const float Seconds = SecondsActive();
 
+	if(Ui()->InTerminal())
+	{
+		if(m_FadeOutSince >= 0.0f)
+			return;
+		std::vector<CUi::CTerminalHint> vHints;
+		if(Seconds > MINIMUM_ACTIVE_SECONDS)
+			vHints.push_back({"Esc", Localize("Close")});
+		Ui()->MapScreen();
+		Ui()->DrawTerminalMessage(m_aTitleText, m_aMessageText, ColorRGBA(1.0f, 0.3f, 0.3f), vHints);
+		return;
+	}
+
 	const float Height = 300.0f;
 	const float Width = Height * Graphics()->ScreenAspect();
 	Graphics()->MapScreenToSize(Width, Height);

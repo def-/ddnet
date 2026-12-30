@@ -85,10 +85,18 @@ bool CMenus::RenderLanguageSelection(CUIRect MainView)
 			continue;
 
 		CUIRect FlagRect, Label;
-		Item.m_Rect.VSplitLeft(Item.m_Rect.h * 2.0f, &FlagRect, &Label);
-		FlagRect.VMargin(6.0f, &FlagRect);
-		FlagRect.HMargin(3.0f, &FlagRect);
-		GameClient()->m_CountryFlags.Render(Language.m_CountryCode, ColorRGBA(1.0f, 1.0f, 1.0f, 1.0f), FlagRect.x, FlagRect.y, FlagRect.w, FlagRect.h);
+		if(Ui()->InTerminal())
+		{
+			Item.m_Rect.VSplitLeft(10.0f, nullptr, &Label);
+			RenderTerminalFlag(&Label, Language.m_CountryCode);
+		}
+		else
+		{
+			Item.m_Rect.VSplitLeft(Item.m_Rect.h * 2.0f, &FlagRect, &Label);
+			FlagRect.VMargin(6.0f, &FlagRect);
+			FlagRect.HMargin(3.0f, &FlagRect);
+			GameClient()->m_CountryFlags.Render(Language.m_CountryCode, ColorRGBA(1.0f, 1.0f, 1.0f, 1.0f), FlagRect.x, FlagRect.y, FlagRect.w, FlagRect.h);
+		}
 
 		Ui()->DoLabel(&Label, Language.m_Name.c_str(), 16.0f, TEXTALIGN_ML);
 	}

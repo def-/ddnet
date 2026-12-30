@@ -8,11 +8,15 @@
 
 #include <engine/graphics.h>
 #include <engine/shared/config.h>
+#include <engine/terminal.h>
 
 #include <game/client/components/menu_background.h>
 #include <game/client/gameclient.h>
 #include <game/client/ui.h>
+#include <game/client/ui_scrollregion.h>
 #include <game/localization.h>
+
+#include <algorithm>
 
 void CMenus::SetNeedSendInfo()
 {
@@ -26,8 +30,18 @@ void CMenus::RenderSettings(CUIRect MainView)
 {
 	// render background
 	CUIRect Button, TabBar, RestartBar;
-	MainView.VSplitRight(120.0f, &MainView, &TabBar);
-	MainView.Draw(ms_ColorTabbarActive, IGraphics::CORNER_B, 10.0f);
+	if(Ui()->InTerminal())
+	{
+		// The list of the pages is on the left side, so it can be left with the right arrow key
+		MainView.Draw(ms_ColorTabbarActive, IGraphics::CORNER_NONE, 0.0f);
+		MainView.VSplitLeft(MainView.w >= 1000.0f ? 180.0f : 140.0f, &TabBar, &MainView);
+		TabBar.Draw(ColorRGBA(0.0f, 0.0f, 0.0f, 0.3f), IGraphics::CORNER_NONE, 0.0f);
+	}
+	else
+	{
+		MainView.VSplitRight(120.0f, &MainView, &TabBar);
+		MainView.Draw(ms_ColorTabbarActive, IGraphics::CORNER_B, 10.0f);
+	}
 	MainView.Margin(20.0f, &MainView);
 
 	const bool NeedRestart = m_NeedRestartGraphics || m_NeedRestartSound || m_NeedRestartUpdate;
@@ -37,8 +51,17 @@ void CMenus::RenderSettings(CUIRect MainView)
 		MainView.HSplitBottom(10.0f, &MainView, nullptr);
 	}
 
-	TabBar.HSplitTop(50.0f, &Button, &TabBar);
-	Button.Draw(ms_ColorTabbarActive, IGraphics::CORNER_BR, 10.0f);
+	float TabSpacing = 10.0f;
+	if(Ui()->InTerminal())
+	{
+		TabSpacing = TabBar.h >= (int)SETTINGS_LENGTH * 40.0f + 20.0f ? 20.0f : 0.0f;
+		TabBar.HSplitTop(TabSpacing > 0.0f ? 0.0f : 20.0f, nullptr, &TabBar);
+	}
+	else
+	{
+		TabBar.HSplitTop(50.0f, &Button, &TabBar);
+		Button.Draw(ms_ColorTabbarActive, IGraphics::CORNER_BR, 10.0f);
+	}
 
 	const char *apTabs[SETTINGS_LENGTH] = {
 		Localize("Language"),
@@ -56,10 +79,24 @@ void CMenus::RenderSettings(CUIRect MainView)
 
 	for(int i = 0; i < SETTINGS_LENGTH; i++)
 	{
-		TabBar.HSplitTop(10.0f, nullptr, &TabBar);
+		TabBar.HSplitTop(TabSpacing, nullptr, &TabBar);
 		TabBar.HSplitTop(26.0f, &Button, &TabBar);
 		if(DoButton_MenuTab(&s_aTabButtons[i], apTabs[i], g_Config.m_UiSettingsPage == i, &Button, IGraphics::CORNER_R, &m_aAnimatorsSettingsTab[i]))
 			g_Config.m_UiSettingsPage = i;
+	}
+	Ui()->SetDefaultFocusItem(&s_aTabButtons[g_Config.m_UiSettingsPage]);
+
+	// The pages without big lists have to be scrolled in a small terminal
+	static CScrollRegion s_aPageScrollRegions[SETTINGS_LENGTH];
+	CScrollRegion &PageScrollRegion = s_aPageScrollRegions[g_Config.m_UiSettingsPage];
+	const bool ScrollPage = Ui()->InTerminal() && (g_Config.m_UiSettingsPage == SETTINGS_GENERAL || g_Config.m_UiSettingsPage == SETTINGS_APPEARANCE || g_Config.m_UiSettingsPage == SETTINGS_GRAPHICS || g_Config.m_UiSettingsPage == SETTINGS_SOUND || g_Config.m_UiSettingsPage == SETTINGS_DDNET);
+	if(ScrollPage)
+	{
+		CScrollRegionParams ScrollParams;
+		ScrollParams.m_ScrollUnit = 60.0f;
+		PageScrollRegion.Begin(&MainView, &ScrollParams);
+		MainView.h = std::max(MainView.h, 600.0f);
+		PageScrollRegion.AddRect(MainView);
 	}
 
 	if(g_Config.m_UiSettingsPage == SETTINGS_LANGUAGE)
@@ -98,7 +135,10 @@ void CMenus::RenderSettings(CUIRect MainView)
 	else if(g_Config.m_UiSettingsPage == SETTINGS_GRAPHICS)
 	{
 		GameClient()->m_MenuBackground.ChangePosition(CMenuBackground::POS_SETTINGS_GRAPHICS);
-		RenderSettingsGraphics(MainView);
+		if(Ui()->Terminal()->IsOpen()) // also for screenshots
+			RenderSettingsTerminal(MainView);
+		else
+			RenderSettingsGraphics(MainView);
 	}
 	else if(g_Config.m_UiSettingsPage == SETTINGS_SOUND)
 	{
@@ -124,6 +164,9 @@ void CMenus::RenderSettings(CUIRect MainView)
 	{
 		dbg_assert_failed("ui_settings_page invalid");
 	}
+
+	if(ScrollPage)
+		PageScrollRegion.End();
 
 	if(NeedRestart)
 	{
@@ -342,7 +385,7 @@ bool CMenus::RenderHslaScrollbars(CUIRect *pRect, unsigned int *pColor, bool Alp
 		CUIRect Button, Label;
 		pRect->HSplitTop(SizePerEntry, &Button, pRect);
 		pRect->HSplitTop(MarginPerEntry, nullptr, pRect);
-		Button.VSplitLeft(140.0f, &Label, &Button);
+		Button.VSplitLeft(Ui()->InTerminal() && Button.w >= 400.0f ? 200.0f : 140.0f, &Label, &Button);
 		Label.VMargin(10.0f, &Label);
 
 		Button.Draw(ColorRGBA(0.15f, 0.15f, 0.15f, 1.0f), IGraphics::CORNER_ALL, 1.0f);
@@ -365,6 +408,8 @@ bool CMenus::RenderHslaScrollbars(CUIRect *pRect, unsigned int *pColor, bool Alp
 		// Sat and Alpha
 		else
 			str_format(aBuf, sizeof(aBuf), "%s: %.1f%% (%03d)", apLabels[i], Color[i] * 100.0f, round_to_int(Color[i] * 255.0f));
+		if(Ui()->InTerminal() && TextRender()->TextWidth(12.0f, aBuf) > Label.w)
+			aBuf[str_rchr(aBuf, ' ') - aBuf] = '\0';
 		Ui()->DoLabel(&Label, aBuf, 12.0f, TEXTALIGN_ML);
 
 		ColorRGBA HandleColor;

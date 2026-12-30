@@ -124,7 +124,10 @@ void CMenus::RenderSettingsPlayer(CUIRect MainView)
 
 	int OldSelected = -1;
 	static CListBox s_ListBox;
-	s_ListBox.DoStart(48.0f, vFilteredFlags.size(), 10, 3, OldSelected, &MainView);
+	// The flags are next to the country codes if images are supported
+	const float TerminalItemWidth = TextRender()->GraphicsLineHeight() > 0.0f ? 80.0f : 120.0f;
+	const int ItemsPerRow = Ui()->InTerminal() ? std::clamp((int)(MainView.w / TerminalItemWidth), 1, 10) : 10;
+	s_ListBox.DoStart(Ui()->InTerminal() ? 20.0f : 48.0f, vFilteredFlags.size(), ItemsPerRow, 3, OldSelected, &MainView);
 
 	for(size_t i = 0; i < vFilteredFlags.size(); i++)
 	{
@@ -138,13 +141,22 @@ void CMenus::RenderSettingsPlayer(CUIRect MainView)
 			continue;
 
 		CUIRect FlagRect;
-		Item.m_Rect.Margin(5.0f, &FlagRect);
-		FlagRect.HSplitBottom(12.0f, &FlagRect, &Label);
-		Label.HSplitTop(2.0f, nullptr, &Label);
-		const float OldWidth = FlagRect.w;
-		FlagRect.w = FlagRect.h * 2;
-		FlagRect.x += (OldWidth - FlagRect.w) / 2.0f;
-		GameClient()->m_CountryFlags.Render(Entry.m_pFlag->m_CountryCode, ColorRGBA(1.0f, 1.0f, 1.0f, 1.0f), FlagRect.x, FlagRect.y, FlagRect.w, FlagRect.h);
+		if(Ui()->InTerminal())
+		{
+			Label = Item.m_Rect;
+			if(Label.w >= 120.0f)
+				RenderTerminalFlag(&Label, Entry.m_pFlag->m_CountryCode);
+		}
+		else
+		{
+			Item.m_Rect.Margin(5.0f, &FlagRect);
+			FlagRect.HSplitBottom(12.0f, &FlagRect, &Label);
+			Label.HSplitTop(2.0f, nullptr, &Label);
+			const float OldWidth = FlagRect.w;
+			FlagRect.w = FlagRect.h * 2;
+			FlagRect.x += (OldWidth - FlagRect.w) / 2.0f;
+			GameClient()->m_CountryFlags.Render(Entry.m_pFlag->m_CountryCode, ColorRGBA(1.0f, 1.0f, 1.0f, 1.0f), FlagRect.x, FlagRect.y, FlagRect.w, FlagRect.h);
+		}
 
 		if(Entry.m_pFlag->m_Texture.IsValid() || Entry.m_pFlag->m_CountryCode == CountryCode::DEFAULT)
 		{
@@ -153,7 +165,7 @@ void CMenus::RenderSettingsPlayer(CUIRect MainView)
 			if(Entry.m_NameMatch.has_value())
 			{
 				const auto [MatchStart, MatchLength] = Entry.m_NameMatch.value();
-				Props.m_vColorSplits.emplace_back(MatchStart, MatchLength, ColorRGBA(0.4f, 0.4f, 1.0f, 1.0f));
+				Props.m_vColorSplits.emplace_back(MatchStart, MatchLength, Ui()->HighlightedTextColor());
 			}
 			Ui()->DoLabel(&Label, Entry.m_pFlag->m_aCountryCodeString, 10.0f, TEXTALIGN_MC, Props);
 		}

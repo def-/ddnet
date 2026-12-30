@@ -2751,6 +2751,7 @@ if(CLIENT)
     components/menus_settings_tee7.cpp
     components/menus_start.cpp
     components/menus_start.h
+    components/menus_terminal.cpp
     components/motd.cpp
     components/motd.h
     components/multiview.cpp

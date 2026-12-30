@@ -54,7 +54,7 @@ void CMenus::RenderSettingsAppearance(CUIRect MainView)
 
 	for(int Tab = APPEARANCE_TAB_HUD; Tab < NUMBER_OF_APPEARANCE_TABS; ++Tab)
 	{
-		TabBar.VSplitLeft(TabWidth, &Button, &TabBar);
+		TabBar.VSplitLeft(Ui()->InTerminal() ? TerminalTabWidth(TabBar.w, &apTabNames[Tab], NUMBER_OF_APPEARANCE_TABS - Tab) : TabWidth, &Button, &TabBar);
 		const int Corners = Tab == APPEARANCE_TAB_HUD ? IGraphics::CORNER_L : (Tab == NUMBER_OF_APPEARANCE_TABS - 1 ? IGraphics::CORNER_R : IGraphics::CORNER_NONE);
 		if(DoButton_MenuTab(&s_aPageTabs[Tab], apTabNames[Tab], s_CurTab == Tab, &Button, Corners, nullptr, nullptr, nullptr, nullptr, 4.0f))
 		{
@@ -233,20 +233,21 @@ void CMenus::RenderSettingsAppearance(CUIRect MainView)
 		ColorRGBA ClientColor = color_cast<ColorRGBA, ColorHSLA>(ColorHSLA(g_Config.m_ClMessageClientColor));
 		ColorRGBA DefaultNameColor(0.8f, 0.8f, 0.8f, 1.0f);
 
-		const float RealFontSize = Chat.FontSize() * 2;
-		const float RealMsgPaddingX = (!g_Config.m_ClChatOld ? Chat.MessagePaddingX() : 0) * 2;
-		const float RealMsgPaddingY = (!g_Config.m_ClChatOld ? Chat.MessagePaddingY() : 0) * 2;
-		const float RealMsgPaddingTee = (!g_Config.m_ClChatOld ? Chat.MessageTeeSize() + CChat::MESSAGE_TEE_PADDING_RIGHT : 0) * 2;
+		const bool InTerminal = Ui()->InTerminal();
+		const float RealFontSize = InTerminal ? 16.0f : Chat.FontSize() * 2;
+		const float RealMsgPaddingX = InTerminal ? 20.0f : (!g_Config.m_ClChatOld ? Chat.MessagePaddingX() : 0) * 2;
+		const float RealMsgPaddingY = InTerminal ? 0.0f : (!g_Config.m_ClChatOld ? Chat.MessagePaddingY() : 0) * 2;
+		const float RealMsgPaddingTee = g_Config.m_ClChatOld ? 0.0f : (InTerminal ? 20.0f : (Chat.MessageTeeSize() + CChat::MESSAGE_TEE_PADDING_RIGHT) * 2);
 		const float RealOffsetY = RealFontSize + RealMsgPaddingY;
 
 		const float X = RealMsgPaddingX / 2.0f + PreviewView.x;
 		float Y = PreviewView.y;
-		float LineWidth = g_Config.m_ClChatWidth * 2 - (RealMsgPaddingX * 1.5f) - RealMsgPaddingTee;
+		float LineWidth = g_Config.m_ClChatWidth * (InTerminal ? 3 : 2) - (RealMsgPaddingX * 1.5f) - RealMsgPaddingTee;
 
 		str_copy(aBuf, Client()->PlayerName());
 
 		const CAnimState *pIdleState = CAnimState::GetIdle();
-		const float RealTeeSize = Chat.MessageTeeSize() * 2;
+		const float RealTeeSize = InTerminal ? 20.0f : Chat.MessageTeeSize() * 2;
 		const float RealTeeSizeHalved = Chat.MessageTeeSize();
 		constexpr float TWSkinUnreliableOffset = -0.25f;
 		const float OffsetTeeY = RealTeeSizeHalved;
@@ -464,6 +465,16 @@ void CMenus::RenderSettingsAppearance(CUIRect MainView)
 			Graphics()->QuadsEnd();
 		}
 
+		const auto &&RenderTeePreview = [&](int LineIndex) {
+			if(g_Config.m_ClChatOld)
+				return;
+			const CTeeRenderInfo &RenderInfo = s_vLines[LineIndex].m_RenderInfo;
+			if(InTerminal)
+				RenderTools()->RenderIdleTeeAtCenter(&RenderInfo, vec2(X + 5.0f, Y + 10.0f), EMOTE_NORMAL, vec2(1, 0.1f));
+			else
+				RenderTools()->RenderTee(pIdleState, &RenderInfo, EMOTE_NORMAL, vec2(1, 0.1f), vec2(X + RealTeeSizeHalved, Y + OffsetTeeY + FullHeightMinusTee / 2.0f + TWSkinUnreliableOffset));
+		};
+
 		// System
 		if(g_Config.m_ClShowChatSystem)
 		{
@@ -473,28 +484,28 @@ void CMenus::RenderSettingsAppearance(CUIRect MainView)
 		if(!g_Config.m_ClShowChatFriends)
 		{
 			// Highlighted
-			if(!g_Config.m_ClChatOld && !g_Config.m_ClShowChatTeamMembersOnly)
-				RenderTools()->RenderTee(pIdleState, &s_vLines[PREVIEW_HIGHLIGHT].m_RenderInfo, EMOTE_NORMAL, vec2(1, 0.1f), vec2(X + RealTeeSizeHalved, Y + OffsetTeeY + FullHeightMinusTee / 2.0f + TWSkinUnreliableOffset));
 			if(!g_Config.m_ClShowChatTeamMembersOnly)
+			{
+				RenderTeePreview(PREVIEW_HIGHLIGHT);
 				Y += RenderPreview(PREVIEW_HIGHLIGHT, X, Y).y;
+			}
 
 			// Team
-			if(!g_Config.m_ClChatOld)
-				RenderTools()->RenderTee(pIdleState, &s_vLines[PREVIEW_TEAM].m_RenderInfo, EMOTE_NORMAL, vec2(1, 0.1f), vec2(X + RealTeeSizeHalved, Y + OffsetTeeY + FullHeightMinusTee / 2.0f + TWSkinUnreliableOffset));
+			RenderTeePreview(PREVIEW_TEAM);
 			Y += RenderPreview(PREVIEW_TEAM, X, Y).y;
 		}
 
 		// Friend
-		if(!g_Config.m_ClChatOld && !g_Config.m_ClShowChatTeamMembersOnly)
-			RenderTools()->RenderTee(pIdleState, &s_vLines[PREVIEW_FRIEND].m_RenderInfo, EMOTE_NORMAL, vec2(1, 0.1f), vec2(X + RealTeeSizeHalved, Y + OffsetTeeY + FullHeightMinusTee / 2.0f + TWSkinUnreliableOffset));
 		if(!g_Config.m_ClShowChatTeamMembersOnly)
+		{
+			RenderTeePreview(PREVIEW_FRIEND);
 			Y += RenderPreview(PREVIEW_FRIEND, X, Y).y;
+		}
 
 		// Normal
 		if(!g_Config.m_ClShowChatFriends && !g_Config.m_ClShowChatTeamMembersOnly)
 		{
-			if(!g_Config.m_ClChatOld)
-				RenderTools()->RenderTee(pIdleState, &s_vLines[PREVIEW_SPAMMER].m_RenderInfo, EMOTE_NORMAL, vec2(1, 0.1f), vec2(X + RealTeeSizeHalved, Y + OffsetTeeY + FullHeightMinusTee / 2.0f + TWSkinUnreliableOffset));
+			RenderTeePreview(PREVIEW_SPAMMER);
 			Y += RenderPreview(PREVIEW_SPAMMER, X, Y).y;
 		}
 		// Client

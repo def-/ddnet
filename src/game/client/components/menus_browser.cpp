@@ -24,8 +24,6 @@
 #include <game/client/ui_listbox.h>
 #include <game/localization.h>
 
-static constexpr ColorRGBA HIGHLIGHTED_TEXT_COLOR = ColorRGBA(0.4f, 0.4f, 1.0f, 1.0f);
-
 static ColorRGBA PlayerBackgroundColor(bool Friend, bool Clan, bool Afk, bool InSelectedServer, bool Inside)
 {
 	static const ColorRGBA COLORS[] = {ColorRGBA(0.5f, 1.0f, 0.5f), ColorRGBA(0.4f, 0.4f, 1.0f), ColorRGBA(0.75f, 0.75f, 0.75f)};
@@ -68,7 +66,7 @@ void CMenus::RenderServerbrowserServerList(CUIRect View, bool &WasListboxItemAct
 
 	CUIRect Headers;
 	View.HSplitTop(ms_ListheaderHeight, &Headers, &View);
-	Headers.Draw(ColorRGBA(1.0f, 1.0f, 1.0f, 0.25f), IGraphics::CORNER_T, 5.0f);
+	Headers.Draw(ColorRGBA(1.0f, 1.0f, 1.0f, Ui()->InTerminal() ? 0.1f : 0.25f), IGraphics::CORNER_T, 5.0f);
 	Headers.VSplitRight(s_ListBox.ScrollbarWidthMax(), &Headers, nullptr);
 	View.Draw(ColorRGBA(0.0f, 0.0f, 0.0f, 0.15f), IGraphics::CORNER_NONE, 0.0f);
 
@@ -132,12 +130,40 @@ void CMenus::RenderServerbrowserServerList(CUIRect View, bool &WasListboxItemAct
 
 	const int NumCols = std::size(s_aCols);
 
+	const bool InTerminal = Ui()->InTerminal();
+	const bool ShowCommunityName = InTerminal && Headers.w >= 1000.0f;
+	const auto &&ColumnWidth = [InTerminal, ShowCommunityName, TotalWidth = Headers.w](const SColumn &Col) {
+		if(!InTerminal)
+			return Col.m_Width;
+		switch(Col.m_Id)
+		{
+		case COL_FLAG_LOCK:
+			return 10.0f;
+		case COL_FLAG_FAV:
+			return 30.0f;
+		case COL_COMMUNITY:
+			return ShowCommunityName ? 80.0f : 0.0f;
+		case COL_GAMETYPE:
+			return TotalWidth >= 800.0f ? 130.0f : 0.0f;
+		case COL_MAP:
+			return std::clamp(TotalWidth * 0.2f, TotalWidth >= 500.0f ? 160.0f : 120.0f, 280.0f);
+		case COL_FRIENDS:
+			return TotalWidth >= 500.0f ? 30.0f : 0.0f;
+		case COL_PLAYERS:
+			return 100.0f;
+		case COL_PING:
+			return 80.0f;
+		default:
+			return Col.m_Width;
+		}
+	};
+
 	// do layout
 	for(int i = 0; i < NumCols; i++)
 	{
 		if(s_aCols[i].m_Direction == -1)
 		{
-			Headers.VSplitLeft(s_aCols[i].m_Width, &s_aCols[i].m_Rect, &Headers);
+			Headers.VSplitLeft(ColumnWidth(s_aCols[i]), &s_aCols[i].m_Rect, &Headers);
 
 			if(i + 1 < NumCols)
 			{
@@ -150,7 +176,7 @@ void CMenus::RenderServerbrowserServerList(CUIRect View, bool &WasListboxItemAct
 	{
 		if(s_aCols[i].m_Direction == 1)
 		{
-			Headers.VSplitRight(s_aCols[i].m_Width, &Headers, &s_aCols[i].m_Rect);
+			Headers.VSplitRight(ColumnWidth(s_aCols[i]), &Headers, &s_aCols[i].m_Rect);
 			Headers.VSplitRight(2.0f, &Headers, nullptr);
 		}
 	}
@@ -166,11 +192,21 @@ void CMenus::RenderServerbrowserServerList(CUIRect View, bool &WasListboxItemAct
 	// do headers
 	for(const auto &Col : s_aCols)
 	{
+		if(InTerminal && Col.m_Rect.w <= 0.0f)
+			continue;
 		int Checked = g_Config.m_BrSort == Col.m_Sort;
 		if(PlayersOrPing && g_Config.m_BrSortOrder == 2 && (Col.m_Sort == IServerBrowser::SORT_NUMPLAYERS || Col.m_Sort == IServerBrowser::SORT_PING))
 			Checked = 2;
 
-		if(DoButton_GridHeader(&Col.m_Id, Localize(Col.m_pCaption), Checked, &Col.m_Rect))
+		char aCaption[64];
+		str_copy(aCaption, Localize(Col.m_pCaption));
+		if(InTerminal && Checked && Col.m_pCaption[0] != '\0')
+			str_append(aCaption, g_Config.m_BrSortOrder == 0 ? " ▴" : " ▾");
+		const int CaptionAlign = InTerminal && (Col.m_Id == COL_PLAYERS || Col.m_Id == COL_PING) ? TEXTALIGN_MR : TEXTALIGN_ML;
+		CUIRect Caption = Col.m_Rect;
+		if(InTerminal && Col.m_Id == COL_MAP)
+			Caption.VSplitLeft(20.0f, nullptr, &Caption); // same as the icon in the rows
+		if(DoButton_GridHeader(&Col.m_Id, aCaption, Checked, &Caption, CaptionAlign))
 		{
 			if(Col.m_Sort != -1)
 			{
@@ -217,7 +253,7 @@ void CMenus::RenderServerbrowserServerList(CUIRect View, bool &WasListboxItemAct
 				View.HMargin((View.h - (16.0f + 18.0f + 8.0f)) / 2.0f, &Label);
 				Label.HSplitTop(16.0f, &Label, &Button);
 				Button.HSplitTop(8.0f, nullptr, &Button);
-				Button.VMargin((Button.w - 320.0f) / 2.0f, &Button);
+				Button.VMargin((Button.w - (Ui()->InTerminal() ? 380.0f : 320.0f)) / 2.0f, &Button);
 				char aBuf[128];
 				str_format(aBuf, sizeof(aBuf), Localize("No local servers found (ports %d-%d)"), IServerBrowser::LAN_PORT_BEGIN, IServerBrowser::LAN_PORT_END);
 				Ui()->DoLabel(&Label, aBuf, 16.0f, TEXTALIGN_MC);
@@ -319,6 +355,8 @@ void CMenus::RenderServerbrowserServerList(CUIRect View, bool &WasListboxItemAct
 		char aTemp[64];
 		for(const auto &Col : s_aCols)
 		{
+			if(InTerminal && Col.m_Rect.w <= 0.0f)
+				continue;
 			CUIRect Button;
 			Button.x = Col.m_Rect.x;
 			Button.y = ListItem.m_Rect.y;
@@ -347,7 +385,17 @@ void CMenus::RenderServerbrowserServerList(CUIRect View, bool &WasListboxItemAct
 			else if(Id == COL_COMMUNITY)
 			{
 				const CCommunity *pCommunity = ServerBrowser()->Community(pItem->m_aCommunityId);
-				if(pCommunity != nullptr)
+				if(InTerminal)
+				{
+					if(pCommunity != nullptr && ShowCommunityName && str_comp(pCommunity->Id(), IServerBrowser::COMMUNITY_NONE) != 0)
+					{
+						Button.VSplitRight(10.0f, &Button, nullptr);
+						TextRender()->TextColor(1.0f, 1.0f, 1.0f, 0.45f);
+						Ui()->DoLabel(&Button, pCommunity->Id(), FontSize, TEXTALIGN_ML);
+						TextRender()->TextColor(TextRender()->DefaultTextColor());
+					}
+				}
+				else if(pCommunity != nullptr)
 				{
 					const CCommunityIcon *pIcon = m_CommunityIcons.Find(pCommunity->Id());
 					if(pIcon != nullptr)
@@ -363,7 +411,7 @@ void CMenus::RenderServerbrowserServerList(CUIRect View, bool &WasListboxItemAct
 			else if(Id == COL_NAME)
 			{
 				SLabelProperties Props;
-				Props.m_MaxWidth = Button.w;
+				Props.m_MaxWidth = InTerminal ? Button.w - 10.0f : Button.w;
 				Props.m_StopAtEnd = true;
 				Props.m_EnableWidthCheck = false;
 				Props.m_pTooltipId = &vServerbrowserElementIds[i];
@@ -371,7 +419,7 @@ void CMenus::RenderServerbrowserServerList(CUIRect View, bool &WasListboxItemAct
 				if(g_Config.m_BrFilterString[0] && (pItem->m_QuickSearchHit & IServerBrowser::QUICK_SERVERNAME))
 					Printed = PrintHighlighted(pItem->m_aName, [&](const char *pFilteredStr, const int FilterLen) {
 						Ui()->DoLabelStreamed(*pUiElement->Rect(UI_ELEM_NAME_1), &Button, pItem->m_aName, FontSize, TEXTALIGN_ML, Props, (int)(pFilteredStr - pItem->m_aName));
-						TextRender()->TextColor(HIGHLIGHTED_TEXT_COLOR);
+						TextRender()->TextColor(Ui()->HighlightedTextColor());
 						Ui()->DoLabelStreamed(*pUiElement->Rect(UI_ELEM_NAME_2), &Button, pFilteredStr, FontSize, TEXTALIGN_ML, Props, FilterLen, &pUiElement->Rect(UI_ELEM_NAME_1)->m_Cursor);
 						TextRender()->TextColor(TextRender()->DefaultTextColor());
 						Ui()->DoLabelStreamed(*pUiElement->Rect(UI_ELEM_NAME_3), &Button, pFilteredStr + FilterLen, FontSize, TEXTALIGN_ML, Props, -1, &pUiElement->Rect(UI_ELEM_NAME_2)->m_Cursor);
@@ -415,7 +463,7 @@ void CMenus::RenderServerbrowserServerList(CUIRect View, bool &WasListboxItemAct
 				if(g_Config.m_BrFilterString[0] && (pItem->m_QuickSearchHit & IServerBrowser::QUICK_MAPNAME))
 					Printed = PrintHighlighted(pItem->m_aMap, [&](const char *pFilteredStr, const int FilterLen) {
 						Ui()->DoLabelStreamed(*pUiElement->Rect(UI_ELEM_MAP_1), &Button, pItem->m_aMap, FontSize, TEXTALIGN_ML, Props, (int)(pFilteredStr - pItem->m_aMap));
-						TextRender()->TextColor(HIGHLIGHTED_TEXT_COLOR);
+						TextRender()->TextColor(Ui()->HighlightedTextColor());
 						Ui()->DoLabelStreamed(*pUiElement->Rect(UI_ELEM_MAP_2), &Button, pFilteredStr, FontSize, TEXTALIGN_ML, Props, FilterLen, &pUiElement->Rect(UI_ELEM_MAP_1)->m_Cursor);
 						TextRender()->TextColor(TextRender()->DefaultTextColor());
 						Ui()->DoLabelStreamed(*pUiElement->Rect(UI_ELEM_MAP_3), &Button, pFilteredStr + FilterLen, FontSize, TEXTALIGN_ML, Props, -1, &pUiElement->Rect(UI_ELEM_MAP_2)->m_Cursor);
@@ -427,13 +475,16 @@ void CMenus::RenderServerbrowserServerList(CUIRect View, bool &WasListboxItemAct
 			{
 				if(pItem->m_FriendState != IFriends::FRIEND_NO)
 				{
+					CUIRect FriendNumLabel = Button;
+					if(InTerminal)
+						Button.VSplitLeft(10.0f, &Button, &FriendNumLabel);
 					RenderBrowserIcons(*pUiElement->Rect(UI_ELEM_FRIEND_ICON), &Button, ColorRGBA(0.94f, 0.4f, 0.4f, 1.0f), TextRender()->DefaultTextOutlineColor(), FontIcon::HEART, TEXTALIGN_MC);
 
 					if(pItem->m_FriendNum > 1)
 					{
 						str_format(aTemp, sizeof(aTemp), "%d", pItem->m_FriendNum);
 						TextRender()->TextColor(0.94f, 0.8f, 0.8f, 1.0f);
-						Ui()->DoLabel(&Button, aTemp, 9.0f, TEXTALIGN_MC);
+						Ui()->DoLabel(&FriendNumLabel, aTemp, 9.0f, InTerminal ? TEXTALIGN_ML : TEXTALIGN_MC);
 						TextRender()->TextColor(TextRender()->DefaultTextColor());
 					}
 				}
@@ -443,7 +494,7 @@ void CMenus::RenderServerbrowserServerList(CUIRect View, bool &WasListboxItemAct
 				str_format(aTemp, sizeof(aTemp), "%i/%i", pItem->m_NumFilteredPlayers, ServerBrowser()->Max(*pItem));
 				if(g_Config.m_BrFilterString[0] && (pItem->m_QuickSearchHit & IServerBrowser::QUICK_PLAYER))
 				{
-					TextRender()->TextColor(HIGHLIGHTED_TEXT_COLOR);
+					TextRender()->TextColor(Ui()->HighlightedTextColor());
 				}
 				Ui()->DoLabelStreamed(*pUiElement->Rect(UI_ELEM_PLAYERS), &Button, aTemp, FontSize, TEXTALIGN_MR);
 				TextRender()->TextColor(TextRender()->DefaultTextColor());
@@ -485,15 +536,20 @@ void CMenus::RenderServerbrowserStatusBox(CUIRect StatusBox, bool WasListboxItem
 {
 	// Render bar that shows the loading progression.
 	// The bar is only shown while loading and fades out when it's done.
+	const bool InTerminal = Ui()->InTerminal();
 	CUIRect RefreshBar;
-	StatusBox.HSplitTop(5.0f, &RefreshBar, &StatusBox);
+	StatusBox.HSplitTop(InTerminal ? 20.0f : 5.0f, &RefreshBar, &StatusBox);
 	static float s_LoadingProgressionFadeEnd = 0.0f;
 	if(ServerBrowser()->IsRefreshing() && ServerBrowser()->LoadingProgression() < 100)
 	{
 		s_LoadingProgressionFadeEnd = Client()->GlobalTime() + 2.0f;
 	}
 	const float LoadingProgressionTimeDiff = s_LoadingProgressionFadeEnd - Client()->GlobalTime();
-	if(LoadingProgressionTimeDiff > 0.0f)
+	if(InTerminal)
+	{
+		Ui()->DrawTerminalLine(&RefreshBar, LoadingProgressionTimeDiff > 0.0f ? ServerBrowser()->LoadingProgression() / 100.0f : 0.0f);
+	}
+	else if(LoadingProgressionTimeDiff > 0.0f)
 	{
 		const float RefreshBarAlpha = std::min(LoadingProgressionTimeDiff, 0.8f);
 		RefreshBar.h = 2.0f;
@@ -503,7 +559,7 @@ void CMenus::RenderServerbrowserStatusBox(CUIRect StatusBox, bool WasListboxItem
 
 	TextRender()->SetFontPreset(EFontPreset::ICON_FONT);
 	TextRender()->SetRenderFlags(ETextRenderFlags::TEXT_RENDER_FLAG_ONLY_ADVANCE_WIDTH | ETextRenderFlags::TEXT_RENDER_FLAG_NO_X_BEARING | ETextRenderFlags::TEXT_RENDER_FLAG_NO_Y_BEARING | ETextRenderFlags::TEXT_RENDER_FLAG_NO_PIXEL_ALIGNMENT | ETextRenderFlags::TEXT_RENDER_FLAG_NO_OVERSIZE);
-	const float SearchExcludeAddrStrMax = 130.0f;
+	const float SearchExcludeAddrStrMax = InTerminal ? 90.0f : 130.0f;
 	const float SearchIconWidth = TextRender()->TextWidth(16.0f, FontIcon::MAGNIFYING_GLASS);
 	const float ExcludeIconWidth = TextRender()->TextWidth(16.0f, FontIcon::BAN);
 	const float ExcludeSearchIconMax = std::max(SearchIconWidth, ExcludeIconWidth);
@@ -511,17 +567,35 @@ void CMenus::RenderServerbrowserStatusBox(CUIRect StatusBox, bool WasListboxItem
 	TextRender()->SetFontPreset(EFontPreset::DEFAULT_FONT);
 
 	CUIRect SearchInfoAndAddr, ServersAndConnect, ServersPlayersOnline, SearchAndInfo, ServerAddr, ConnectButtons;
-	StatusBox.VSplitRight(135.0f, &SearchInfoAndAddr, &ServersAndConnect);
-	if(SearchInfoAndAddr.w > 350.0f)
-		SearchInfoAndAddr.VSplitLeft(350.0f, &SearchInfoAndAddr, nullptr);
-	SearchInfoAndAddr.HSplitTop(40.0f, &SearchAndInfo, &ServerAddr);
-	ServersAndConnect.HSplitTop(35.0f, &ServersPlayersOnline, &ConnectButtons);
-	ConnectButtons.HSplitTop(5.0f, nullptr, &ConnectButtons);
-
 	CUIRect QuickSearch, QuickExclude;
-	SearchAndInfo.HSplitTop(20.0f, &QuickSearch, &QuickExclude);
+	const bool Narrow = InTerminal && StatusBox.w < 600.0f;
+	if(InTerminal)
+	{
+		// Two lines with all inputs
+		StatusBox.HSplitTop(20.0f, &SearchAndInfo, &ServerAddr);
+		SearchAndInfo.VSplitRight(StatusBox.w >= 1000.0f ? 380.0f : 220.0f, &SearchAndInfo, &ServersPlayersOnline);
+		ServersPlayersOnline.VSplitLeft(20.0f, nullptr, &ServersPlayersOnline);
+		if(Narrow)
+			QuickSearch = SearchAndInfo;
+		else
+			SearchAndInfo.VSplitMid(&QuickSearch, &QuickExclude, 20.0f);
+		ServerAddr.VSplitRight(Narrow ? 130.0f : 260.0f, &ServerAddr, &ConnectButtons);
+		ServerAddr.VSplitRight(20.0f, &ServerAddr, nullptr);
+		ServerAddr.w = std::min(ServerAddr.w, std::max(QuickSearch.w, 380.0f));
+	}
+	else
+	{
+		StatusBox.VSplitRight(135.0f, &SearchInfoAndAddr, &ServersAndConnect);
+		if(SearchInfoAndAddr.w > 350.0f)
+			SearchInfoAndAddr.VSplitLeft(350.0f, &SearchInfoAndAddr, nullptr);
+		SearchInfoAndAddr.HSplitTop(40.0f, &SearchAndInfo, &ServerAddr);
+		ServersAndConnect.HSplitTop(35.0f, &ServersPlayersOnline, &ConnectButtons);
+		ConnectButtons.HSplitTop(5.0f, nullptr, &ConnectButtons);
+		SearchAndInfo.HSplitTop(20.0f, &QuickSearch, &QuickExclude);
+	}
 	QuickSearch.Margin(2.0f, &QuickSearch);
-	QuickExclude.Margin(2.0f, &QuickExclude);
+	if(!Narrow)
+		QuickExclude.Margin(2.0f, &QuickExclude);
 
 	// render quick search
 	{
@@ -543,7 +617,7 @@ void CMenus::RenderServerbrowserStatusBox(CUIRect StatusBox, bool WasListboxItem
 		static char s_aTooltipText[64];
 		str_format(s_aTooltipText, sizeof(s_aTooltipText), "%s: \"solo; nameless tee; kobra 2\"", Localize("Example of usage"));
 		Ui()->DoToolTip(&s_FilterInput, &QuickSearch, s_aTooltipText);
-		if(!Ui()->IsPopupOpen() && Input()->KeyPress(KEY_F) && Input()->ModifierIsPressed())
+		if((!Ui()->IsPopupOpen() && Input()->KeyPress(KEY_F) && Input()->ModifierIsPressed()) || TerminalShortcut('/'))
 		{
 			Ui()->SetActiveItem(&s_FilterInput);
 			s_FilterInput.SelectAll();
@@ -553,6 +627,7 @@ void CMenus::RenderServerbrowserStatusBox(CUIRect StatusBox, bool WasListboxItem
 	}
 
 	// render quick exclude
+	if(!Narrow)
 	{
 		TextRender()->SetFontPreset(EFontPreset::ICON_FONT);
 		TextRender()->SetRenderFlags(ETextRenderFlags::TEXT_RENDER_FLAG_ONLY_ADVANCE_WIDTH | ETextRenderFlags::TEXT_RENDER_FLAG_NO_X_BEARING | ETextRenderFlags::TEXT_RENDER_FLAG_NO_Y_BEARING | ETextRenderFlags::TEXT_RENDER_FLAG_NO_PIXEL_ALIGNMENT | ETextRenderFlags::TEXT_RENDER_FLAG_NO_OVERSIZE);
@@ -591,22 +666,41 @@ void CMenus::RenderServerbrowserStatusBox(CUIRect StatusBox, bool WasListboxItem
 			str_format(aBuf, sizeof(aBuf), Localize("%d of %d servers"), ServerBrowser()->NumSortedServers(), ServerBrowser()->NumServers());
 		else
 			str_format(aBuf, sizeof(aBuf), Localize("%d of %d server"), ServerBrowser()->NumSortedServers(), ServerBrowser()->NumServers());
+		if(InTerminal)
+		{
+			ServersPlayersOnline.VSplitRight(std::min(TextRender()->TextWidth(12.0f, aBuf), ServersPlayersOnline.w), &PlayersOnline, &ServersOnline);
+			PlayersOnline.VSplitRight(20.0f, &PlayersOnline, nullptr);
+		}
 		Ui()->DoLabel(&ServersOnline, aBuf, 12.0f, TEXTALIGN_MR);
 
 		if(ServerBrowser()->NumSortedPlayers() != 1)
 			str_format(aBuf, sizeof(aBuf), Localize("%d players"), ServerBrowser()->NumSortedPlayers());
 		else
 			str_format(aBuf, sizeof(aBuf), Localize("%d player"), ServerBrowser()->NumSortedPlayers());
-		Ui()->DoLabel(&PlayersOnline, aBuf, 12.0f, TEXTALIGN_MR);
+		if(!InTerminal || TextRender()->TextWidth(12.0f, aBuf) <= PlayersOnline.w)
+			Ui()->DoLabel(&PlayersOnline, aBuf, 12.0f, TEXTALIGN_MR);
 	}
 
 	// address info
 	{
 		CUIRect ServerAddrLabel, ServerAddrEditBox;
 		ServerAddr.Margin(2.0f, &ServerAddr);
-		ServerAddr.VSplitLeft(SearchExcludeAddrStrMax + 5.0f + ExcludeSearchIconMax + 5.0f, &ServerAddrLabel, &ServerAddrEditBox);
+		ServerAddr.VSplitLeft(InTerminal ? 120.0f : SearchExcludeAddrStrMax + 5.0f + ExcludeSearchIconMax + 5.0f, &ServerAddrLabel, &ServerAddrEditBox);
 
-		Ui()->DoLabel(&ServerAddrLabel, Localize("Server address:"), 14.0f, TEXTALIGN_ML);
+		if(InTerminal)
+		{
+			CUIRect Icon;
+			ServerAddrLabel.VSplitLeft(ExcludeSearchIconMax, &Icon, &ServerAddrLabel);
+			ServerAddrLabel.VSplitLeft(5.0f, nullptr, &ServerAddrLabel);
+			Ui()->DoLabel(&Icon, "@", 14.0f, TEXTALIGN_ML);
+			char aAddressLabel[64];
+			str_format(aAddressLabel, sizeof(aAddressLabel), "%s:", Localize("Address"));
+			Ui()->DoLabel(&ServerAddrLabel, aAddressLabel, 14.0f, TEXTALIGN_ML);
+		}
+		else
+		{
+			Ui()->DoLabel(&ServerAddrLabel, Localize("Server address:"), 14.0f, TEXTALIGN_ML);
+		}
 		static CLineInput s_ServerAddressInput(g_Config.m_UiServerAddress, sizeof(g_Config.m_UiServerAddress));
 		if(Ui()->DoClearableEditBox(&s_ServerAddressInput, &ServerAddrEditBox, 12.0f))
 			m_ServerBrowserShouldRevealSelection = true;
@@ -615,13 +709,18 @@ void CMenus::RenderServerbrowserStatusBox(CUIRect StatusBox, bool WasListboxItem
 	// buttons
 	{
 		CUIRect ButtonRefresh, ButtonConnect;
-		ConnectButtons.VSplitMid(&ButtonRefresh, &ButtonConnect, 5.0f);
+		if(Narrow)
+			ButtonConnect = ConnectButtons;
+		else
+			ConnectButtons.VSplitMid(&ButtonRefresh, &ButtonConnect, 5.0f);
 
 		// refresh button
 		{
-			char aLabelBuf[32] = {0};
+			char aLabelBuf[64] = {0};
 			const auto &&RefreshLabelFunc = [this, aLabelBuf]() mutable {
-				if(ServerBrowser()->IsRefreshing() || ServerBrowser()->IsGettingServerlist())
+				if(Ui()->InTerminal())
+					str_format(aLabelBuf, sizeof(aLabelBuf), "%s%s", Localize("Refresh"), ServerBrowser()->IsRefreshing() || ServerBrowser()->IsGettingServerlist() ? "…" : "");
+				else if(ServerBrowser()->IsRefreshing() || ServerBrowser()->IsGettingServerlist())
 					str_format(aLabelBuf, sizeof(aLabelBuf), "%s%s", FontIcon::ARROW_ROTATE_RIGHT, FontIcon::ELLIPSIS);
 				else
 					str_copy(aLabelBuf, FontIcon::ARROW_ROTATE_RIGHT);
@@ -633,7 +732,7 @@ void CMenus::RenderServerbrowserStatusBox(CUIRect StatusBox, bool WasListboxItem
 			Props.m_UseIconFont = true;
 
 			static CButtonContainer s_RefreshButton;
-			if(Ui()->DoButton_Menu(m_RefreshButton, &s_RefreshButton, RefreshLabelFunc, &ButtonRefresh, Props) || (!Ui()->IsPopupOpen() && (Input()->KeyPress(KEY_F5) || (Input()->KeyPress(KEY_R) && Input()->ModifierIsPressed()))))
+			if((!Narrow && Ui()->DoButton_Menu(m_RefreshButton, &s_RefreshButton, RefreshLabelFunc, &ButtonRefresh, Props)) || (!Ui()->IsPopupOpen() && (Input()->KeyPress(KEY_F5) || (Input()->KeyPress(KEY_R) && Input()->ModifierIsPressed()))))
 			{
 				RefreshBrowserTab(true);
 			}
@@ -641,7 +740,7 @@ void CMenus::RenderServerbrowserStatusBox(CUIRect StatusBox, bool WasListboxItem
 
 		// connect button
 		{
-			const auto &&ConnectLabelFunc = []() { return FontIcon::RIGHT_TO_BRACKET; };
+			const auto &&ConnectLabelFunc = [this]() { return Ui()->InTerminal() ? Localize("Connect") : FontIcon::RIGHT_TO_BRACKET; };
 
 			SMenuButtonProperties Props;
 			Props.m_UseIconFont = true;
@@ -682,6 +781,7 @@ void CMenus::RenderServerbrowserFilters(CUIRect View)
 	const float FontSize = (RowHeight - 4.0f) * CUi::ms_FontmodHeight; // based on DoButton_CheckBox
 
 	View.Margin(5.0f, &View);
+	const float InputWidth = Ui()->InTerminal() ? std::min(View.w * 0.5f, View.w - 160.0f) : 60.0f;
 
 	CUIRect Button, ResetButton;
 	View.HSplitBottom(RowHeight, &View, &ResetButton);
@@ -718,7 +818,7 @@ void CMenus::RenderServerbrowserFilters(CUIRect View)
 	View.HSplitTop(3.0f, nullptr, &View);
 	View.HSplitTop(RowHeight, &Button, &View);
 	Ui()->DoLabel(&Button, Localize("Game types:"), FontSize, TEXTALIGN_ML);
-	Button.VSplitRight(60.0f, nullptr, &Button);
+	Button.VSplitRight(InputWidth, nullptr, &Button);
 	static CLineInput s_GametypeInput(g_Config.m_BrFilterGametype, sizeof(g_Config.m_BrFilterGametype));
 	if(Ui()->DoEditBox(&s_GametypeInput, &Button, FontSize))
 		Client()->ServerBrowserUpdate();
@@ -728,7 +828,7 @@ void CMenus::RenderServerbrowserFilters(CUIRect View)
 	View.HSplitTop(RowHeight, &Button, &View);
 	View.HSplitTop(6.0f, nullptr, &View);
 	Ui()->DoLabel(&Button, Localize("Server address:"), FontSize, TEXTALIGN_ML);
-	Button.VSplitRight(60.0f, nullptr, &Button);
+	Button.VSplitRight(InputWidth, nullptr, &Button);
 	static CLineInput s_FilterServerAddressInput(g_Config.m_BrFilterServerAddress, sizeof(g_Config.m_BrFilterServerAddress));
 	if(Ui()->DoEditBox(&s_FilterServerAddressInput, &Button, FontSize))
 		Client()->ServerBrowserUpdate();
@@ -744,6 +844,11 @@ void CMenus::RenderServerbrowserFilters(CUIRect View)
 		const float OldWidth = Flag.w;
 		Flag.w = Flag.h * 2.0f;
 		Flag.x += (OldWidth - Flag.w) / 2.0f;
+		if(Ui()->InTerminal())
+		{
+			const bool Empty = TextRender()->GraphicsLineHeight() > 0.0f && g_Config.m_BrFilterCountryIndex == CountryCode::DEFAULT;
+			Ui()->DrawTerminalButton(&Flag, Empty ? "…" : "", ColorRGBA(1.0f, 1.0f, 1.0f, 0.5f), false, Ui()->HotItem() == &g_Config.m_BrFilterCountryIndex, false, TEXTALIGN_MC);
+		}
 		GameClient()->m_CountryFlags.Render(g_Config.m_BrFilterCountryIndex, ColorRGBA(1.0f, 1.0f, 1.0f, Ui()->HotItem() == &g_Config.m_BrFilterCountryIndex ? 1.0f : (g_Config.m_BrFilterCountry ? 0.9f : 0.5f)), Flag.x, Flag.y, Flag.w, Flag.h);
 
 		if(Ui()->DoButtonLogic(&g_Config.m_BrFilterCountryIndex, 0, &Flag, BUTTONFLAG_LEFT))
@@ -891,7 +996,7 @@ void CMenus::RenderServerbrowserDDNetFilter(CUIRect View,
 		CUIRect Item;
 		if(ColumnIndex == 0)
 			View.HSplitTop(ItemHeight, &Row, &View);
-		Row.VSplitLeft(View.w / ItemsPerRow, &Item, &Row);
+		Row.VSplitLeft(Row.w / (ItemsPerRow - ColumnIndex), &Item, &Row);
 		ColumnIndex = (ColumnIndex + 1) % ItemsPerRow;
 		if(!ScrollRegion.AddRect(Item))
 			continue;
@@ -1023,16 +1128,25 @@ void CMenus::RenderServerbrowserCommunitiesFilter(CUIRect View)
 		CUIRect Icon, NameLabel, PlayerCountIcon, PlayerCountLabel, FavoriteButton;
 		Item.VSplitRight(Item.h, &Item, &FavoriteButton);
 		Item.HMargin(Spacing, &Item);
-		Item.VSplitLeft(Spacing, nullptr, &Item);
-		Item.VSplitRight(1.0f, &Item, nullptr);
-		Item.VSplitLeft(Item.h * 2.0f, &Icon, &NameLabel);
-		NameLabel.VSplitLeft(Spacing, nullptr, &NameLabel);
-		NameLabel.VSplitRight(8.0f, &NameLabel, &PlayerCountIcon);
-		NameLabel.VSplitRight(25.0f, &NameLabel, &PlayerCountLabel);
+		if(Ui()->InTerminal())
+		{
+			Item.VSplitLeft(10.0f, nullptr, &NameLabel);
+			NameLabel.VSplitRight(30.0f, &NameLabel, &PlayerCountIcon);
+			NameLabel.VSplitRight(50.0f, &NameLabel, &PlayerCountLabel);
+		}
+		else
+		{
+			Item.VSplitLeft(Spacing, nullptr, &Item);
+			Item.VSplitRight(1.0f, &Item, nullptr);
+			Item.VSplitLeft(Item.h * 2.0f, &Icon, &NameLabel);
+			NameLabel.VSplitLeft(Spacing, nullptr, &NameLabel);
+			NameLabel.VSplitRight(8.0f, &NameLabel, &PlayerCountIcon);
+			NameLabel.VSplitRight(25.0f, &NameLabel, &PlayerCountLabel);
+		}
 
 		const char *pItemName = Community.Id();
 		const CCommunityIcon *pIcon = m_CommunityIcons.Find(pItemName);
-		if(pIcon != nullptr)
+		if(pIcon != nullptr && !Ui()->InTerminal())
 		{
 			m_CommunityIcons.Render(pIcon, Icon, Active);
 		}
@@ -1082,7 +1196,21 @@ void CMenus::RenderServerbrowserCountriesFilter(CUIRect View)
 		return ServerBrowser()->CommunityCache().SelectableCountries()[ItemIndex]->Name();
 	};
 	const auto &&RenderItem = [&](int ItemIndex, CUIRect Item, const void *pItemId, bool Active) {
+		if(TextRender()->GraphicsLineHeight() > 0.0f)
+		{
+			const CCommunityCountry *pCountry = ServerBrowser()->CommunityCache().SelectableCountries()[ItemIndex];
+			const char *pLetters = str_isallnum(pCountry->Name()) ? GameClient()->m_CountryFlags.GetByCountryCode(pCountry->FlagId()).m_aCountryCodeString : pCountry->Name();
+			TextRender()->TextColor(1.0f, 1.0f, 1.0f, (Active ? 0.9f : 0.25f) + (Ui()->HotItem() == pItemId ? 0.1f : 0.0f));
+			Ui()->DoLabel(&Item, pLetters, 16.0f, TEXTALIGN_MC);
+			TextRender()->TextColor(TextRender()->DefaultTextColor());
+			return;
+		}
 		Item.Margin(Spacing, &Item);
+		if(Ui()->InTerminal())
+		{
+			Item.y += Spacing;
+			Item.h -= 2.0f * Spacing;
+		}
 		const float OldWidth = Item.w;
 		Item.w = Item.h * 2.0f;
 		Item.x += (OldWidth - Item.w) / 2.0f;
@@ -1123,7 +1251,7 @@ CUi::EPopupMenuFunctionResult CMenus::PopupCountrySelection(void *pContext, CUIR
 
 	static CListBox s_ListBox;
 	s_ListBox.SetActive(Active);
-	s_ListBox.DoStart(50.0f, pMenus->GameClient()->m_CountryFlags.Num(), 8, 1, -1, &View, false);
+	s_ListBox.DoStart(50.0f, pMenus->GameClient()->m_CountryFlags.Num(), pMenus->Ui()->InTerminal() ? 6 : 8, 1, -1, &View, false);
 
 	if(pPopupContext->m_New)
 	{
@@ -1144,7 +1272,7 @@ CUi::EPopupMenuFunctionResult CMenus::PopupCountrySelection(void *pContext, CUIR
 		FlagRect.HSplitBottom(12.0f, &FlagRect, &Label);
 		Label.HSplitTop(2.0f, nullptr, &Label);
 		const float OldWidth = FlagRect.w;
-		FlagRect.w = FlagRect.h * 2.0f;
+		FlagRect.w = pMenus->Ui()->InTerminal() ? Item.m_Rect.w - 10.0f : FlagRect.h * 2.0f;
 		FlagRect.x += (OldWidth - FlagRect.w) / 2.0f;
 		pMenus->GameClient()->m_CountryFlags.Render(Entry.m_CountryCode, ColorRGBA(1.0f, 1.0f, 1.0f, 1.0f), FlagRect.x, FlagRect.y, FlagRect.w, FlagRect.h);
 
@@ -1233,7 +1361,7 @@ void CMenus::RenderServerbrowserInfo(CUIRect View)
 		}
 
 		CUIRect LeftColumn, RightColumn, Row;
-		ServerDetails.VSplitLeft(80.0f, &LeftColumn, &RightColumn);
+		ServerDetails.VSplitLeft(Ui()->InTerminal() ? 120.0f : 80.0f, &LeftColumn, &RightColumn);
 
 		LeftColumn.HSplitTop(15.0f, &Row, &LeftColumn);
 		Ui()->DoLabel(&Row, Localize("Version"), FontSize, TEXTALIGN_ML);
@@ -1295,13 +1423,27 @@ void CMenus::RenderServerbrowserInfoScoreboard(CUIRect View, const CServerInfo *
 		Name = Item.m_Rect;
 
 		const ColorRGBA Color = PlayerBackgroundColor(CurrentClient.m_FriendState == IFriends::FRIEND_PLAYER, CurrentClient.m_FriendState == IFriends::FRIEND_CLAN, CurrentClient.m_Afk, false, false);
-		Name.Draw(Color, IGraphics::CORNER_ALL, 4.0f);
-		Name.VSplitLeft(1.0f, nullptr, &Name);
-		Name.VSplitLeft(34.0f, &Score, &Name);
-		Name.VSplitLeft(18.0f, &Skin, &Name);
-		Name.VSplitRight(26.0f, &Name, &Flag);
-		Flag.HMargin(6.0f, &Flag);
-		Name.HSplitTop(12.0f, &Name, &Clan);
+		if(Ui()->InTerminal())
+		{
+			// There is only one line for each player
+			if(CurrentClient.m_FriendState != IFriends::FRIEND_NO)
+				Name.Draw(Color, IGraphics::CORNER_NONE, 0.0f);
+			Name.VSplitLeft(70.0f, &Score, &Name);
+			Name.VSplitLeft(30.0f, &Skin, &Name);
+			Name.VSplitRight(30.0f, &Name, &Flag);
+			Name.VSplitRight(Name.w * 0.4f, &Name, &Clan);
+			Clan.VSplitRight(10.0f, &Clan, nullptr);
+		}
+		else
+		{
+			Name.Draw(Color, IGraphics::CORNER_ALL, 4.0f);
+			Name.VSplitLeft(1.0f, nullptr, &Name);
+			Name.VSplitLeft(34.0f, &Score, &Name);
+			Name.VSplitLeft(18.0f, &Skin, &Name);
+			Name.VSplitRight(26.0f, &Name, &Flag);
+			Flag.HMargin(6.0f, &Flag);
+			Name.HSplitTop(12.0f, &Name, &Clan);
+		}
 
 		// score
 		char aTemp[16];
@@ -1373,7 +1515,7 @@ void CMenus::RenderServerbrowserInfoScoreboard(CUIRect View, const CServerInfo *
 		if(g_Config.m_BrFilterString[0])
 			Printed = PrintHighlighted(pName, [&](const char *pFilteredStr, const int FilterLen) {
 				TextRender()->TextEx(&NameCursor, pName, (int)(pFilteredStr - pName));
-				TextRender()->TextColor(HIGHLIGHTED_TEXT_COLOR);
+				TextRender()->TextColor(Ui()->HighlightedTextColor());
 				TextRender()->TextEx(&NameCursor, pFilteredStr, FilterLen);
 				TextRender()->TextColor(TextRender()->DefaultTextColor());
 				TextRender()->TextEx(&NameCursor, pFilteredStr + FilterLen, -1);
@@ -1392,7 +1534,7 @@ void CMenus::RenderServerbrowserInfoScoreboard(CUIRect View, const CServerInfo *
 		if(g_Config.m_BrFilterString[0])
 			Printed = PrintHighlighted(pClan, [&](const char *pFilteredStr, const int FilterLen) {
 				TextRender()->TextEx(&ClanCursor, pClan, (int)(pFilteredStr - pClan));
-				TextRender()->TextColor(0.4f, 0.4f, 1.0f, 1.0f);
+				TextRender()->TextColor(Ui()->HighlightedTextColor());
 				TextRender()->TextEx(&ClanCursor, pFilteredStr, FilterLen);
 				TextRender()->TextColor(TextRender()->DefaultTextColor());
 				TextRender()->TextEx(&ClanCursor, pFilteredStr + FilterLen, -1);
@@ -1488,7 +1630,7 @@ void CMenus::RenderServerbrowserFriends(CUIRect View)
 		GroupIcon.Margin(2.0f, &GroupIcon);
 		TextRender()->SetFontPreset(EFontPreset::ICON_FONT);
 		TextRender()->TextColor(Ui()->HotItem() == &s_aListExtended[FriendType] ? TextRender()->DefaultTextColor() : ColorRGBA(0.6f, 0.6f, 0.6f, 1.0f));
-		Ui()->DoLabel(&GroupIcon, s_aListExtended[FriendType] ? FontIcon::SQUARE_MINUS : FontIcon::SQUARE_PLUS, GroupIcon.h * CUi::ms_FontmodHeight, TEXTALIGN_MC);
+		Ui()->DoLabel(&GroupIcon, s_aListExtended[FriendType] ? FontIcon::SQUARE_MINUS : FontIcon::SQUARE_PLUS, GroupIcon.h * CUi::ms_FontmodHeight, Ui()->InTerminal() ? TEXTALIGN_ML : TEXTALIGN_MC);
 		TextRender()->TextColor(TextRender()->DefaultTextColor());
 		TextRender()->SetFontPreset(EFontPreset::DEFAULT_FONT);
 		switch(FriendType)
@@ -1577,7 +1719,15 @@ void CMenus::RenderServerbrowserFriends(CUIRect View)
 					}
 					RenderTools()->RenderIdleTeeAtCenter(&TeeInfo, vec2(Skin.x + Skin.w / 2.0f, Skin.y + Skin.h * 0.55f), Friend.IsAfk() ? EMOTE_BLINK : EMOTE_NORMAL);
 				}
-				Rect.HSplitTop(11.0f, &NameLabel, &ClanLabel);
+				if(Ui()->InTerminal())
+				{
+					Rect.VSplitRight(20.0f, &Rect, nullptr);
+					Rect.VSplitRight(Rect.w * 0.4f, &NameLabel, &ClanLabel);
+				}
+				else
+				{
+					Rect.HSplitTop(11.0f, &NameLabel, &ClanLabel);
+				}
 
 				// name
 				Ui()->DoLabel(&NameLabel, Friend.Name(), FontSize - 1.0f, TEXTALIGN_ML);
@@ -1747,7 +1897,7 @@ void CMenus::RenderServerbrowserTabBar(CUIRect TabBar)
 	const ColorRGBA ColorActive = ColorRGBA(0.0f, 0.0f, 0.0f, 0.3f);
 	const ColorRGBA ColorInactive = ColorRGBA(0.0f, 0.0f, 0.0f, 0.15f);
 
-	if(!Ui()->IsPopupOpen() && Ui()->ConsumeHotkey(CUi::HOTKEY_TAB))
+	if(!Ui()->IsPopupOpen() && !Ui()->InTerminal() && Ui()->ConsumeHotkey(CUi::HOTKEY_TAB))
 	{
 		const int Direction = Input()->ShiftIsPressed() ? -1 : 1;
 		g_Config.m_UiToolboxPage = (g_Config.m_UiToolboxPage + NUM_UI_TOOLBOX_PAGES + Direction) % NUM_UI_TOOLBOX_PAGES;
@@ -1756,22 +1906,23 @@ void CMenus::RenderServerbrowserTabBar(CUIRect TabBar)
 	TextRender()->SetFontPreset(EFontPreset::ICON_FONT);
 	TextRender()->SetRenderFlags(ETextRenderFlags::TEXT_RENDER_FLAG_ONLY_ADVANCE_WIDTH | ETextRenderFlags::TEXT_RENDER_FLAG_NO_X_BEARING | ETextRenderFlags::TEXT_RENDER_FLAG_NO_Y_BEARING | ETextRenderFlags::TEXT_RENDER_FLAG_NO_PIXEL_ALIGNMENT | ETextRenderFlags::TEXT_RENDER_FLAG_NO_OVERSIZE);
 
+	const auto &&TabLabel = [&](const char *pIcon, const char *pText) { return Ui()->InTerminal() ? pText : pIcon; };
 	static CButtonContainer s_FilterTabButton;
-	if(DoButton_MenuTab(&s_FilterTabButton, FontIcon::LIST_UL, g_Config.m_UiToolboxPage == UI_TOOLBOX_PAGE_FILTERS, &FilterTabButton, IGraphics::CORNER_T, &m_aAnimatorsSmallPage[SMALL_TAB_BROWSER_FILTER], &ColorInactive, &ColorActive))
+	if(DoButton_MenuTab(&s_FilterTabButton, TabLabel(FontIcon::LIST_UL, Localize("Filter")), g_Config.m_UiToolboxPage == UI_TOOLBOX_PAGE_FILTERS, &FilterTabButton, IGraphics::CORNER_T, &m_aAnimatorsSmallPage[SMALL_TAB_BROWSER_FILTER], &ColorInactive, &ColorActive))
 	{
 		g_Config.m_UiToolboxPage = UI_TOOLBOX_PAGE_FILTERS;
 	}
 	Ui()->DoToolTip(&s_FilterTabButton, &FilterTabButton, Localize("Server filter"));
 
 	static CButtonContainer s_InfoTabButton;
-	if(DoButton_MenuTab(&s_InfoTabButton, FontIcon::INFO, g_Config.m_UiToolboxPage == UI_TOOLBOX_PAGE_INFO, &InfoTabButton, IGraphics::CORNER_T, &m_aAnimatorsSmallPage[SMALL_TAB_BROWSER_INFO], &ColorInactive, &ColorActive))
+	if(DoButton_MenuTab(&s_InfoTabButton, TabLabel(FontIcon::INFO, Localize("Info")), g_Config.m_UiToolboxPage == UI_TOOLBOX_PAGE_INFO, &InfoTabButton, IGraphics::CORNER_T, &m_aAnimatorsSmallPage[SMALL_TAB_BROWSER_INFO], &ColorInactive, &ColorActive))
 	{
 		g_Config.m_UiToolboxPage = UI_TOOLBOX_PAGE_INFO;
 	}
 	Ui()->DoToolTip(&s_InfoTabButton, &InfoTabButton, Localize("Server info"));
 
 	static CButtonContainer s_FriendsTabButton;
-	if(DoButton_MenuTab(&s_FriendsTabButton, FontIcon::HEART, g_Config.m_UiToolboxPage == UI_TOOLBOX_PAGE_FRIENDS, &FriendsTabButton, IGraphics::CORNER_T, &m_aAnimatorsSmallPage[SMALL_TAB_BROWSER_FRIENDS], &ColorInactive, &ColorActive))
+	if(DoButton_MenuTab(&s_FriendsTabButton, TabLabel(FontIcon::HEART, Localize("Friends")), g_Config.m_UiToolboxPage == UI_TOOLBOX_PAGE_FRIENDS, &FriendsTabButton, IGraphics::CORNER_T, &m_aAnimatorsSmallPage[SMALL_TAB_BROWSER_FRIENDS], &ColorInactive, &ColorActive))
 	{
 		g_Config.m_UiToolboxPage = UI_TOOLBOX_PAGE_FRIENDS;
 	}
@@ -1847,25 +1998,42 @@ void CMenus::RenderServerbrowser(CUIRect MainView)
 
 	CUIRect ServerList, StatusBox, ToolBox, TabBar;
 	MainView.Draw(ms_ColorTabbarActive, IGraphics::CORNER_B, 10.0f);
-	MainView.Margin(10.0f, &MainView);
-	MainView.VSplitRight(205.0f, &ServerList, &ToolBox);
-	ServerList.VSplitRight(5.0f, &ServerList, nullptr);
+	bool ShowToolBox = true;
+	float CommunityFilterHeight = 19.0f + 4.0f * 17.0f;
+	if(Ui()->InTerminal())
+	{
+		HandleBrowserShortcuts();
+		ShowToolBox = m_ToolBoxVisible.value_or(MainView.w >= 1100.0f);
+		CommunityFilterHeight = 20.0f + 20.0f * std::clamp((int)ServerBrowser()->Communities().size(), 1, std::max((int)(MainView.h / 100.0f), 1));
+		MainView.VMargin(10.0f, &MainView);
+		MainView.VSplitRight(ShowToolBox ? std::clamp(MainView.w * 0.25f, 300.0f, 440.0f) : 0.0f, &ServerList, &ToolBox);
+		if(ShowToolBox)
+			ServerList.VSplitRight(20.0f, &ServerList, nullptr);
+	}
+	else
+	{
+		MainView.Margin(10.0f, &MainView);
+		MainView.VSplitRight(205.0f, &ServerList, &ToolBox);
+		ServerList.VSplitRight(5.0f, &ServerList, nullptr);
+	}
 
-	if(g_Config.m_UiPage == PAGE_INTERNET || g_Config.m_UiPage == PAGE_FAVORITES)
+	if(ShowToolBox && (g_Config.m_UiPage == PAGE_INTERNET || g_Config.m_UiPage == PAGE_FAVORITES))
 	{
 		CUIRect CommunityFilter;
-		ToolBox.HSplitTop(19.0f + 4.0f * 17.0f, &CommunityFilter, &ToolBox);
-		ToolBox.HSplitTop(8.0f, nullptr, &ToolBox);
+		ToolBox.HSplitTop(CommunityFilterHeight, &CommunityFilter, &ToolBox);
+		ToolBox.HSplitTop(Ui()->InTerminal() ? 20.0f : 8.0f, nullptr, &ToolBox);
 		RenderServerbrowserCommunitiesFilter(CommunityFilter);
 	}
 
 	ToolBox.HSplitTop(24.0f, &TabBar, &ToolBox);
-	ServerList.HSplitBottom(65.0f, &ServerList, &StatusBox);
+	ServerList.HSplitBottom(Ui()->InTerminal() ? 60.0f : 65.0f, &ServerList, &StatusBox);
 
 	bool WasListboxItemActivated;
 	RenderServerbrowserServerList(ServerList, WasListboxItemActivated);
 	RenderServerbrowserStatusBox(StatusBox, WasListboxItemActivated);
 
+	if(!ShowToolBox)
+		return;
 	RenderServerbrowserTabBar(TabBar);
 	RenderServerbrowserToolBox(ToolBox);
 }

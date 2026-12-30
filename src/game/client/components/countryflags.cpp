@@ -12,6 +12,7 @@
 #include <engine/shared/config.h>
 #include <engine/shared/linereader.h>
 #include <engine/storage.h>
+#include <engine/textrender.h>
 
 bool CCountryFlags::CCountryFlag::operator<(const CCountryFlag &Other) const
 {
@@ -178,7 +179,18 @@ const CCountryFlags::CCountryFlag &CCountryFlags::GetByIndex(size_t Index) const
 
 void CCountryFlags::Render(const CCountryFlag &Flag, ColorRGBA Color, float x, float y, float w, float h)
 {
-	if(Flag.m_Texture.IsValid())
+	if(TextRender()->GraphicsLineHeight() > h * 0.55f)
+	{
+		// Flags are not recognizable if they only have one line in a terminal
+		if(Flag.m_CountryCode == CountryCode::DEFAULT)
+			return;
+		const vec2 CharacterSize = TextRender()->CharacterSize();
+		const float FontSize = CharacterSize.y * 0.8f;
+		TextRender()->TextColor(Color);
+		TextRender()->Text(x + (w - TextRender()->TextWidth(FontSize, Flag.m_aCountryCodeString)) / 2.0f, y + (h - CharacterSize.y) / 2.0f, FontSize, Flag.m_aCountryCodeString);
+		TextRender()->TextColor(TextRender()->DefaultTextColor());
+	}
+	else if(Flag.m_Texture.IsValid())
 	{
 		Graphics()->TextureSet(Flag.m_Texture);
 		Graphics()->SetColor(Color);

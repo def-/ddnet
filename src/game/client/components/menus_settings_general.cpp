@@ -99,9 +99,10 @@ void CMenus::RenderSettingsGeneral(CUIRect MainView)
 		if(DoButton_CheckBox(&s_LowerRefreshRate, Localize("Save power by lowering update rate (higher input latency)"), g_Config.m_ClRefreshRate <= 480 && g_Config.m_ClRefreshRate != 0, &Button))
 			g_Config.m_ClRefreshRate = g_Config.m_ClRefreshRate > 480 || g_Config.m_ClRefreshRate == 0 ? 480 : 0;
 
+		const float ButtonSpacing = Ui()->InTerminal() && MainView.h >= 700.0f ? 20.0f : 5.0f;
 		CUIRect SettingsButton;
 		Left.HSplitBottom(20.0f, &Left, &SettingsButton);
-		Left.HSplitBottom(5.0f, &Left, nullptr);
+		Left.HSplitBottom(ButtonSpacing, &Left, nullptr);
 		static CButtonContainer s_SettingsButtonId;
 		if(DoButton_Menu(&s_SettingsButtonId, Localize("Settings file"), 0, &SettingsButton))
 		{
@@ -112,7 +113,7 @@ void CMenus::RenderSettingsGeneral(CUIRect MainView)
 
 		CUIRect SavesButton;
 		Left.HSplitBottom(20.0f, &Left, &SavesButton);
-		Left.HSplitBottom(5.0f, &Left, nullptr);
+		Left.HSplitBottom(ButtonSpacing, &Left, nullptr);
 		static CButtonContainer s_SavesButtonId;
 		if(DoButton_Menu(&s_SavesButtonId, Localize("Saves file"), 0, &SavesButton))
 		{
@@ -123,7 +124,7 @@ void CMenus::RenderSettingsGeneral(CUIRect MainView)
 
 		CUIRect ConfigButton;
 		Left.HSplitBottom(20.0f, &Left, &ConfigButton);
-		Left.HSplitBottom(5.0f, &Left, nullptr);
+		Left.HSplitBottom(ButtonSpacing, &Left, nullptr);
 		static CButtonContainer s_ConfigButtonId;
 		if(DoButton_Menu(&s_ConfigButtonId, Localize("Config directory"), 0, &ConfigButton))
 		{
@@ -134,7 +135,7 @@ void CMenus::RenderSettingsGeneral(CUIRect MainView)
 
 		CUIRect DirectoryButton;
 		Left.HSplitBottom(20.0f, &Left, &DirectoryButton);
-		Left.HSplitBottom(5.0f, &Left, nullptr);
+		Left.HSplitBottom(ButtonSpacing, &Left, nullptr);
 		static CButtonContainer s_ThemesButtonId;
 		if(DoButton_Menu(&s_ThemesButtonId, Localize("Themes directory"), 0, &DirectoryButton))
 		{
@@ -226,10 +227,10 @@ void CMenus::RenderThemeSelection(CUIRect MainView)
 			continue;
 
 		CUIRect Icon, Label;
-		Item.m_Rect.VSplitLeft(Item.m_Rect.h * 2.0f, &Icon, &Label);
+		Item.m_Rect.VSplitLeft(Ui()->InTerminal() ? 10.0f : Item.m_Rect.h * 2.0f, &Icon, &Label);
 
 		// draw icon if it exists
-		if(Theme.m_IconTexture.IsValid())
+		if(Theme.m_IconTexture.IsValid() && !Ui()->InTerminal())
 		{
 			Icon.VMargin(6.0f, &Icon);
 			Icon.HMargin(3.0f, &Icon);

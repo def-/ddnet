@@ -374,18 +374,31 @@ void CMenusSettingsControls::UpdateSearchMatches()
 void CMenusSettingsControls::RenderSettingsBlock(float Height, CUIRect *pParentRect, const char *pTitle,
 	bool *pExpanded, CButtonContainer *pExpandButton, const std::function<void(CUIRect Rect)> &RenderContentFunction)
 {
+	const bool InTerminal = Ui()->InTerminal();
+	const float Margin = InTerminal ? 0.0f : MARGIN;
 	const bool WasExpanded = pExpanded == nullptr || *pExpanded;
 	float FullHeight = WasExpanded ? Height : 0.0f; // Content
-	FullHeight += pTitle == nullptr ? 0.0f : HEADER_FONT_SIZE + (WasExpanded ? MARGIN : 0.0f); // Title and spacing
-	FullHeight += 2.0f * MARGIN; // Margin
+	FullHeight += pTitle == nullptr ? 0.0f : HEADER_FONT_SIZE + (WasExpanded ? Margin : 0.0f); // Title and spacing
+	FullHeight += 2.0f * Margin; // Margin
 
 	CUIRect SettingsBlock;
 	pParentRect->HSplitTop(FullHeight, &SettingsBlock, pParentRect);
 	pParentRect->HSplitTop(MARGIN, nullptr, pParentRect);
 	if(m_SettingsScrollRegion.AddRect(SettingsBlock) || m_SearchMatchReveal)
 	{
-		SettingsBlock.Draw(ColorRGBA(1.0f, 1.0f, 1.0f, pExpandButton == nullptr || Ui()->HotItem() != pExpandButton ? 0.25f : 0.3f), IGraphics::CORNER_ALL, 10.0f);
-		SettingsBlock.Margin(MARGIN, &SettingsBlock);
+		if(InTerminal)
+		{
+			CUIRect Header;
+			SettingsBlock.Draw(ColorRGBA(0.0f, 0.0f, 0.0f, 0.25f), IGraphics::CORNER_NONE, 0.0f);
+			SettingsBlock.HSplitTop(HEADER_FONT_SIZE, &Header, nullptr);
+			Header.Draw(pExpandButton != nullptr && Ui()->HotItem() == pExpandButton ? Ui()->HotRowColor() : ColorRGBA(1.0f, 1.0f, 1.0f, 0.1f), IGraphics::CORNER_NONE, 0.0f);
+			SettingsBlock.VMargin(10.0f, &SettingsBlock);
+		}
+		else
+		{
+			SettingsBlock.Draw(ColorRGBA(1.0f, 1.0f, 1.0f, pExpandButton == nullptr || Ui()->HotItem() != pExpandButton ? 0.25f : 0.3f), IGraphics::CORNER_ALL, 10.0f);
+			SettingsBlock.Margin(MARGIN, &SettingsBlock);
+		}
 
 		if(pTitle != nullptr)
 		{
@@ -393,13 +406,13 @@ void CMenusSettingsControls::RenderSettingsBlock(float Height, CUIRect *pParentR
 			SettingsBlock.HSplitTop(HEADER_FONT_SIZE, &Label, &SettingsBlock);
 			if(WasExpanded)
 			{
-				SettingsBlock.HSplitTop(MARGIN, nullptr, &SettingsBlock);
+				SettingsBlock.HSplitTop(Margin, nullptr, &SettingsBlock);
 			}
 
 			if(pExpanded != nullptr)
 			{
 				CUIRect ButtonArea;
-				Label.Margin(-MARGIN, &ButtonArea);
+				Label.Margin(-Margin, &ButtonArea);
 				if(Ui()->DoButtonLogic(pExpandButton, 0, &ButtonArea, BUTTONFLAG_LEFT))
 				{
 					*pExpanded = !*pExpanded;
@@ -423,7 +436,7 @@ void CMenusSettingsControls::RenderSettingsBlock(float Height, CUIRect *pParentR
 
 			if(m_SettingsScrollRegion.AddRect(Label))
 			{
-				Ui()->DoLabel(&Label, pTitle, HEADER_FONT_SIZE, TEXTALIGN_ML);
+				Ui()->DoLabel(&Label, pTitle, InTerminal ? 20.0f : HEADER_FONT_SIZE, TEXTALIGN_ML);
 			}
 		}
 
@@ -450,6 +463,11 @@ float CMenusSettingsControls::MeasureSettingsBindsHeight(EBindOptionGroup Group)
 		{
 			continue;
 		}
+		if(Ui()->InTerminal())
+		{
+			Height += BUTTON_HEIGHT * BindOption.m_vCurrentBinds.size();
+			continue;
+		}
 		if(Height > 0.0f)
 		{
 			Height += BIND_OPTION_SPACING;
@@ -469,7 +487,7 @@ void CMenusSettingsControls::RenderSettingsBinds(EBindOptionGroup Group, CUIRect
 		}
 
 		CUIRect KeyReaders;
-		View.HSplitTop(BUTTON_HEIGHT * BindOption.m_vCurrentBinds.size() + BUTTON_SPACING * (BindOption.m_vCurrentBinds.size() - 1) + 4.0f, &KeyReaders, &View);
+		View.HSplitTop(BUTTON_HEIGHT * BindOption.m_vCurrentBinds.size() + (Ui()->InTerminal() ? 0.0f : BUTTON_SPACING * (BindOption.m_vCurrentBinds.size() - 1) + 4.0f), &KeyReaders, &View);
 		View.HSplitTop(BIND_OPTION_SPACING, nullptr, &View);
 		if(!m_SettingsScrollRegion.AddRect(KeyReaders) && !m_SearchMatchReveal)
 		{
@@ -479,7 +497,7 @@ void CMenusSettingsControls::RenderSettingsBinds(EBindOptionGroup Group, CUIRect
 		KeyReaders.Margin(2.0f, &KeyReaders);
 
 		CUIRect Label, AddButton;
-		KeyReaders.VSplitLeft(KeyReaders.w / 3.0f, &Label, &KeyReaders);
+		KeyReaders.VSplitLeft(KeyReaders.w * (Ui()->InTerminal() ? 0.4f : 1.0f / 3.0f), &Label, &KeyReaders);
 		KeyReaders.VSplitLeft(5.0f, nullptr, &KeyReaders);
 		KeyReaders.VSplitLeft(BUTTON_HEIGHT, &AddButton, &KeyReaders);
 		AddButton.HSplitTop(BUTTON_HEIGHT, &AddButton, nullptr);
@@ -564,6 +582,8 @@ void CMenusSettingsControls::RenderSettingsBinds(EBindOptionGroup Group, CUIRect
 
 float CMenusSettingsControls::MeasureSettingsMouseHeight() const
 {
+	if(Input()->MouseIsAbsolute())
+		return BUTTON_HEIGHT;
 	return 2.0f * BUTTON_HEIGHT + BUTTON_SPACING;
 }
 
@@ -573,6 +593,8 @@ void CMenusSettingsControls::RenderSettingsMouse(CUIRect View)
 	View.HSplitTop(BUTTON_HEIGHT, &Button, &View);
 	Ui()->DoScrollbarOption(&g_Config.m_InpMousesens, &g_Config.m_InpMousesens, &Button, Localize("Ingame mouse sens."), 1, 500,
 		&CUi::ms_LogarithmicScrollbarScale, CUi::SCROLLBAR_OPTION_NOCLAMPVALUE);
+	if(Input()->MouseIsAbsolute())
+		return;
 
 	View.HSplitTop(BUTTON_SPACING, nullptr, &View);
 
@@ -595,6 +617,8 @@ float CMenusSettingsControls::MeasureSettingsJoystickHeight() const
 			NumOptions += Input()->GetActiveJoystick()->GetNumAxes() + 1; // axis selection + header
 		}
 	}
+	if(Ui()->InTerminal())
+		return NumOptions * BUTTON_HEIGHT;
 	return NumOptions * (BUTTON_HEIGHT + BUTTON_SPACING) + (NumOptions == 1 ? 0.0f : BUTTON_SPACING);
 }
 

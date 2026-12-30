@@ -175,7 +175,8 @@ void CMenus::RenderDemoPlayer(CUIRect MainView)
 		}
 
 		// pause/unpause
-		if(Input()->KeyPress(KEY_SPACE) || Input()->KeyPress(KEY_RETURN) || Input()->KeyPress(KEY_KP_ENTER) || Input()->KeyPress(KEY_K))
+		const bool ActivateFocus = Ui()->FocusKind().has_value();
+		if((!ActivateFocus && (Input()->KeyPress(KEY_SPACE) || Input()->KeyPress(KEY_RETURN) || Input()->KeyPress(KEY_KP_ENTER))) || Input()->KeyPress(KEY_K))
 		{
 			if(pInfo->m_Paused)
 			{
@@ -256,13 +257,18 @@ void CMenus::RenderDemoPlayer(CUIRect MainView)
 		{
 			DemoSeekTick(IDemoPlayer::TICK_PREVIOUS);
 		}
+
+		Ui()->DiscardNavigationKeys();
 	}
 
+	const bool InTerminal = Ui()->InTerminal();
+	const bool TwoButtonBars = InTerminal && MainView.w < 1340.0f; // the second one replaces the name
+	const bool ShowTexts = InTerminal && MainView.w >= 770.0f;
 	const float SeekBarHeight = 15.0f;
-	const float ButtonbarHeight = 20.0f;
-	const float NameBarHeight = 20.0f;
+	const float ButtonbarHeight = InTerminal ? 30.0f : 20.0f; // also the width of the buttons
+	const float NameBarHeight = !InTerminal || TwoButtonBars ? 20.0f : 0.0f;
 	const float Margins = 5.0f;
-	const float TotalHeight = SeekBarHeight + ButtonbarHeight + NameBarHeight + Margins * 3;
+	const float TotalHeight = InTerminal ? 80.0f + NameBarHeight : SeekBarHeight + ButtonbarHeight + NameBarHeight + Margins * 3;
 
 	if(!m_MenuActive)
 	{
@@ -273,6 +279,8 @@ void CMenus::RenderDemoPlayer(CUIRect MainView)
 			const float Alpha = (Time < 0.5f ? Time : (1.0f - Time)) * 2.0f;
 			if(Alpha > 0.0f)
 			{
+				if(Ui()->InTerminal())
+					CUi::TerminalPopupRect(*Ui()->Screen(), vec2(70.0f, 60.0f)).Draw(CUi::TERMINAL_POPUP_COLOR.WithMultipliedAlpha(Alpha), IGraphics::CORNER_NONE, 0.0f);
 				TextRender()->TextColor(TextRender()->DefaultTextColor().WithMultipliedAlpha(Alpha));
 				TextRender()->TextOutlineColor(TextRender()->DefaultTextOutlineColor().WithMultipliedAlpha(Alpha));
 				TextRender()->SetFontPreset(EFontPreset::ICON_FONT);
@@ -318,11 +326,17 @@ void CMenus::RenderDemoPlayer(CUIRect MainView)
 
 	CUIRect DemoControls;
 	MainView.HSplitBottom(TotalHeight, nullptr, &DemoControls);
-	DemoControls.VSplitLeft(50.0f, nullptr, &DemoControls);
-	DemoControls.VSplitLeft(600.0f, &DemoControls, nullptr);
+	if(!InTerminal)
+	{
+		DemoControls.VSplitLeft(50.0f, nullptr, &DemoControls);
+		DemoControls.VSplitLeft(600.0f, &DemoControls, nullptr);
+	}
 	const CUIRect DemoControlsOriginal = DemoControls;
+	// The height of the UI is not constant in the terminal
+	if(InTerminal)
+		m_DemoControlsPositionOffset.y = std::max(m_DemoControlsPositionOffset.y, -DemoControlsOriginal.y);
 	DemoControls.x += m_DemoControlsPositionOffset.x;
-	DemoControls.y += m_DemoControlsPositionOffset.y;
+	DemoControls.y += CUIRect::SnapHeight(m_DemoControlsPositionOffset.y);
 	int Corners = IGraphics::CORNER_NONE;
 	if(DemoControls.x > 0.0f && DemoControls.y > 0.0f)
 		Corners |= IGraphics::CORNER_TL;
@@ -332,11 +346,14 @@ void CMenus::RenderDemoPlayer(CUIRect MainView)
 		Corners |= IGraphics::CORNER_BL;
 	if(DemoControls.x < MainView.w - DemoControls.w && DemoControls.y < MainView.h - DemoControls.h)
 		Corners |= IGraphics::CORNER_BR;
-	DemoControls.Draw(ms_ColorTabbarActive, Corners, 10.0f);
+	if(InTerminal)
+		RenderTerminalDemoFrame(&DemoControls);
+	else
+		DemoControls.Draw(ms_ColorTabbarActive, Corners, 10.0f);
 	const CUIRect DemoControlsDragRect = DemoControls;
 
 	CUIRect SeekBar, ButtonBar, NameBar, SpeedBar;
-	DemoControls.Margin(5.0f, &DemoControls);
+	DemoControls.Margin(InTerminal ? 20.0f : 5.0f, &DemoControls);
 	DemoControls.HSplitTop(SeekBarHeight, &SeekBar, &ButtonBar);
 	ButtonBar.HSplitTop(Margins, nullptr, &ButtonBar);
 	ButtonBar.HSplitBottom(NameBarHeight, &ButtonBar, &NameBar);
@@ -375,8 +392,8 @@ void CMenus::RenderDemoPlayer(CUIRect MainView)
 			if(s_Operation == OP_DRAGGING)
 			{
 				m_DemoControlsPositionOffset = Ui()->MousePos() - s_InitialMouse;
-				m_DemoControlsPositionOffset.x = std::clamp(m_DemoControlsPositionOffset.x, -DemoControlsOriginal.x, MainView.w - DemoControlsDragRect.w - DemoControlsOriginal.x);
-				m_DemoControlsPositionOffset.y = std::clamp(m_DemoControlsPositionOffset.y, -DemoControlsOriginal.y, MainView.h - DemoControlsDragRect.h - DemoControlsOriginal.y);
+				m_DemoControlsPositionOffset.x = std::max(std::min(m_DemoControlsPositionOffset.x, MainView.w - DemoControlsDragRect.w - DemoControlsOriginal.x), -DemoControlsOriginal.x);
+				m_DemoControlsPositionOffset.y = std::max(std::min(m_DemoControlsPositionOffset.y, MainView.h - DemoControlsDragRect.h - DemoControlsOriginal.y), -DemoControlsOriginal.y);
 			}
 		}
 	}
@@ -410,9 +427,25 @@ void CMenus::RenderDemoPlayer(CUIRect MainView)
 	}
 
 	// do seekbar
+	static char s_SeekBarId;
+	const float Rounding = InTerminal ? 0.0f : 5.0f;
+	char aCurrentTime[32];
+	str_time((int64_t)CurrentTick / Client()->GameTickSpeed() * 100, ETimeFormat::HOURS, aCurrentTime, sizeof(aCurrentTime));
+	char aTotalTime[32];
+	str_time((int64_t)TotalTicks / Client()->GameTickSpeed() * 100, ETimeFormat::HOURS, aTotalTime, sizeof(aTotalTime));
+	if(InTerminal)
+	{
+		CUIRect CurrentTime, TotalTime;
+		const float TimeWidth = TextRender()->TextWidth(16.0f, aTotalTime) + 10.0f;
+		SeekBar.VSplitLeft(TimeWidth, &CurrentTime, &SeekBar);
+		SeekBar.VSplitRight(TimeWidth, &SeekBar, &TotalTime);
+		Ui()->DoLabel(&CurrentTime, aCurrentTime, 16.0f, TEXTALIGN_ML);
+		Ui()->DoLabel(&TotalTime, aTotalTime, 16.0f, TEXTALIGN_MR);
+		RenderTerminalSeekBar(&SeekBar, Ui()->HotItem() == &s_SeekBarId || Ui()->CheckActiveItem(&s_SeekBarId));
+	}
+	else
 	{
 		// draw seek bar
-		const float Rounding = 5.0f;
 		SeekBar.Draw(ColorRGBA(0, 0, 0, 0.5f), IGraphics::CORNER_ALL, Rounding);
 
 		// draw filled bar
@@ -473,16 +506,13 @@ void CMenus::RenderDemoPlayer(CUIRect MainView)
 		}
 
 		// draw time
-		char aCurrentTime[32];
-		str_time((int64_t)CurrentTick / Client()->GameTickSpeed() * 100, ETimeFormat::HOURS, aCurrentTime, sizeof(aCurrentTime));
-		char aTotalTime[32];
-		str_time((int64_t)TotalTicks / Client()->GameTickSpeed() * 100, ETimeFormat::HOURS, aTotalTime, sizeof(aTotalTime));
 		char aSeekBarLabel[128];
 		str_format(aSeekBarLabel, sizeof(aSeekBarLabel), "%s / %s", aCurrentTime, aTotalTime);
 		Ui()->DoLabel(&SeekBar, aSeekBarLabel, SeekBar.h * 0.70f, TEXTALIGN_MC);
+	}
 
+	{
 		// do the logic
-		static char s_SeekBarId;
 		if(Ui()->CheckActiveItem(&s_SeekBarId))
 		{
 			if(!Ui()->MouseButton(0))
@@ -534,6 +564,16 @@ void CMenus::RenderDemoPlayer(CUIRect MainView)
 
 	bool IncreaseDemoSpeed = false, DecreaseDemoSpeed = false;
 
+	const auto &&ButtonLabel = [&](const char *pIcon, const char *pText) { return ShowTexts ? pText : pIcon; };
+	const auto &&ButtonWidth = [&](const char *pText) { return ShowTexts ? TextRender()->TextWidth(16.0f, pText) + 20.0f : ButtonbarHeight; };
+	// The space between two buttons that belong together
+	const auto &&SplitButtonPair = [&](const char *pText) {
+		CUIRect Label;
+		ButtonBar.VSplitLeft(ShowTexts ? TextRender()->TextWidth(16.0f, pText) + 20.0f : Margins, &Label, &ButtonBar);
+		if(ShowTexts)
+			Ui()->DoLabel(&Label, pText, 16.0f, TEXTALIGN_MC);
+	};
+
 	// do buttons
 	CUIRect Button;
 
@@ -579,7 +619,7 @@ void CMenus::RenderDemoPlayer(CUIRect MainView)
 	if(NumDurationLabels >= 2)
 	{
 		ButtonBar.VSplitLeft(Margins, nullptr, &ButtonBar);
-		ButtonBar.VSplitLeft(4 * ButtonbarHeight, &Button, &ButtonBar);
+		ButtonBar.VSplitLeft(InTerminal ? 110.0f : 4 * ButtonbarHeight, &Button, &ButtonBar);
 
 		static std::vector<std::string> s_vDurationNames;
 		static std::vector<const char *> s_vpDurationNames;
@@ -625,7 +665,7 @@ void CMenus::RenderDemoPlayer(CUIRect MainView)
 	Ui()->DoToolTip(&s_OneTickBackButton, &Button, Localize("Go back one tick"));
 
 	// one tick forward
-	ButtonBar.VSplitLeft(Margins, nullptr, &ButtonBar);
+	SplitButtonPair(Localize("Tick"));
 	ButtonBar.VSplitLeft(ButtonbarHeight, &Button, &ButtonBar);
 	static CButtonContainer s_OneTickForwardButton;
 	if(Ui()->DoButton_FontIcon(&s_OneTickForwardButton, FontIcon::FORWARD_STEP, 0, &Button, BUTTONFLAG_LEFT))
@@ -645,7 +685,7 @@ void CMenus::RenderDemoPlayer(CUIRect MainView)
 	Ui()->DoToolTip(&s_OneMarkerBackButton, &Button, Localize("Go back one marker"));
 
 	// one marker forward
-	ButtonBar.VSplitLeft(Margins, nullptr, &ButtonBar);
+	SplitButtonPair(Localize("Marker"));
 	ButtonBar.VSplitLeft(ButtonbarHeight, &Button, &ButtonBar);
 	static CButtonContainer s_OneMarkerForwardButton;
 	if(Ui()->DoButton_FontIcon(&s_OneMarkerForwardButton, FontIcon::FORWARD_FAST, 0, &Button, BUTTONFLAG_LEFT))
@@ -663,7 +703,7 @@ void CMenus::RenderDemoPlayer(CUIRect MainView)
 	Ui()->DoToolTip(&s_SlowDownButton, &Button, Localize("Slow down the demo"));
 
 	// fastforward
-	ButtonBar.VSplitLeft(Margins, nullptr, &ButtonBar);
+	ButtonBar.VSplitLeft(InTerminal ? 70.0f : Margins, &SpeedBar, &ButtonBar);
 	ButtonBar.VSplitLeft(ButtonbarHeight, &Button, &ButtonBar);
 	static CButtonContainer s_SpeedUpButton;
 	if(Ui()->DoButton_FontIcon(&s_SpeedUpButton, FontIcon::CHEVRON_UP, 0, &Button, BUTTONFLAG_LEFT))
@@ -671,10 +711,16 @@ void CMenus::RenderDemoPlayer(CUIRect MainView)
 	Ui()->DoToolTip(&s_SpeedUpButton, &Button, Localize("Speed up the demo"));
 
 	// speed meter
-	ButtonBar.VSplitLeft(Margins * 12, &SpeedBar, &ButtonBar);
+	if(!InTerminal)
+		ButtonBar.VSplitLeft(Margins * 12, &SpeedBar, &ButtonBar);
 	char aBuffer[64];
 	str_format(aBuffer, sizeof(aBuffer), "×%g", pInfo->m_Speed);
 	Ui()->DoLabel(&SpeedBar, aBuffer, Button.h * 0.7f, TEXTALIGN_MC);
+
+	if(TwoButtonBars)
+		ButtonBar = NameBar;
+	else if(InTerminal)
+		ButtonBar.VSplitLeft(Margins + 10.0f, nullptr, &ButtonBar);
 
 	// slice begin button
 	ButtonBar.VSplitLeft(ButtonbarHeight, &Button, &ButtonBar);
@@ -693,7 +739,7 @@ void CMenus::RenderDemoPlayer(CUIRect MainView)
 	Ui()->DoToolTip(&s_SliceBeginButton, &Button, Localize("Mark the beginning of a cut (right click to reset)"));
 
 	// slice end button
-	ButtonBar.VSplitLeft(Margins, nullptr, &ButtonBar);
+	SplitButtonPair(Localize("Cut"));
 	ButtonBar.VSplitLeft(ButtonbarHeight, &Button, &ButtonBar);
 	static CButtonContainer s_SliceEndButton;
 	const int SliceEndButtonResult = Ui()->DoButton_FontIcon(&s_SliceEndButton, FontIcon::RIGHT_TO_BRACKET, 0, &Button, BUTTONFLAG_LEFT | BUTTONFLAG_RIGHT);
@@ -716,9 +762,9 @@ void CMenus::RenderDemoPlayer(CUIRect MainView)
 	const bool SliceEnabled = true;
 #endif
 	ButtonBar.VSplitLeft(Margins, nullptr, &ButtonBar);
-	ButtonBar.VSplitLeft(ButtonbarHeight, &Button, &ButtonBar);
+	ButtonBar.VSplitLeft(ButtonWidth(Localize("Export")), &Button, &ButtonBar);
 	static CButtonContainer s_SliceSaveButton;
-	if(Ui()->DoButton_FontIcon(&s_SliceSaveButton, FontIcon::ARROW_UP_RIGHT_FROM_SQUARE, 0, &Button, BUTTONFLAG_LEFT, IGraphics::CORNER_ALL, SliceEnabled) && SliceEnabled)
+	if(Ui()->DoButton_FontIcon(&s_SliceSaveButton, ButtonLabel(FontIcon::ARROW_UP_RIGHT_FROM_SQUARE, Localize("Export")), 0, &Button, BUTTONFLAG_LEFT, IGraphics::CORNER_ALL, SliceEnabled) && SliceEnabled)
 	{
 		char aDemoName[IO_MAX_PATH_LENGTH];
 		DemoPlayer()->GetDemoName(aDemoName, sizeof(aDemoName));
@@ -729,9 +775,9 @@ void CMenus::RenderDemoPlayer(CUIRect MainView)
 	Ui()->DoToolTip(&s_SliceSaveButton, &Button, Localize("Export cut as a separate demo"));
 
 	// close button
-	ButtonBar.VSplitRight(ButtonbarHeight, &ButtonBar, &Button);
+	ButtonBar.VSplitRight(ButtonWidth(Localize("Close")), &ButtonBar, &Button);
 	static CButtonContainer s_ExitButton;
-	if(Ui()->DoButton_FontIcon(&s_ExitButton, FontIcon::XMARK, 0, &Button, BUTTONFLAG_LEFT) || (Input()->KeyPress(KEY_C) && !GameClient()->m_GameConsole.IsActive() && m_DemoPlayerState == DEMOPLAYER_NONE))
+	if(Ui()->DoButton_FontIcon(&s_ExitButton, ButtonLabel(FontIcon::XMARK, Localize("Close")), 0, &Button, BUTTONFLAG_LEFT) || (Input()->KeyPress(KEY_C) && !GameClient()->m_GameConsole.IsActive() && m_DemoPlayerState == DEMOPLAYER_NONE))
 	{
 		Client()->Disconnect();
 		SetMenuPage(PAGE_DEMOS);
@@ -741,9 +787,9 @@ void CMenus::RenderDemoPlayer(CUIRect MainView)
 
 	// toggle keyboard shortcuts button
 	ButtonBar.VSplitRight(Margins, &ButtonBar, nullptr);
-	ButtonBar.VSplitRight(ButtonbarHeight, &ButtonBar, &Button);
+	ButtonBar.VSplitRight(ButtonWidth(Localize("Shortcuts")), &ButtonBar, &Button);
 	static CButtonContainer s_KeyboardShortcutsButton;
-	if(Ui()->DoButton_FontIcon(&s_KeyboardShortcutsButton, FontIcon::KEYBOARD, 0, &Button, BUTTONFLAG_LEFT, IGraphics::CORNER_ALL, g_Config.m_ClDemoKeyboardShortcuts != 0))
+	if(Ui()->DoButton_FontIcon(&s_KeyboardShortcutsButton, ButtonLabel(FontIcon::KEYBOARD, Localize("Shortcuts")), 0, &Button, BUTTONFLAG_LEFT, IGraphics::CORNER_ALL, g_Config.m_ClDemoKeyboardShortcuts != 0))
 	{
 		g_Config.m_ClDemoKeyboardShortcuts ^= 1;
 	}
@@ -753,9 +799,9 @@ void CMenus::RenderDemoPlayer(CUIRect MainView)
 	if(GameClient()->m_Camera.CanUseAutoSpecCamera())
 	{
 		ButtonBar.VSplitRight(Margins, &ButtonBar, nullptr);
-		ButtonBar.VSplitRight(ButtonbarHeight, &ButtonBar, &Button);
+		ButtonBar.VSplitRight(ButtonWidth(Localize("Auto camera")), &ButtonBar, &Button);
 		static CButtonContainer s_AutoCameraButton;
-		if(Ui()->DoButton_FontIcon(&s_AutoCameraButton, FontIcon::CAMERA, 0, &Button, BUTTONFLAG_LEFT, IGraphics::CORNER_ALL, GameClient()->m_Camera.m_AutoSpecCamera))
+		if(Ui()->DoButton_FontIcon(&s_AutoCameraButton, ButtonLabel(FontIcon::CAMERA, Localize("Auto camera")), 0, &Button, BUTTONFLAG_LEFT, IGraphics::CORNER_ALL, GameClient()->m_Camera.m_AutoSpecCamera))
 		{
 			GameClient()->m_Camera.m_AutoSpecCamera = !GameClient()->m_Camera.m_AutoSpecCamera;
 		}
@@ -771,7 +817,8 @@ void CMenus::RenderDemoPlayer(CUIRect MainView)
 	Props.m_MaxWidth = NameBar.w;
 	Props.m_EllipsisAtEnd = true;
 	Props.m_EnableWidthCheck = false;
-	Ui()->DoLabel(&NameBar, aBuf, Button.h * 0.5f, TEXTALIGN_ML, Props);
+	if(!InTerminal)
+		Ui()->DoLabel(&NameBar, aBuf, Button.h * 0.5f, TEXTALIGN_ML, Props);
 
 	if(IncreaseDemoSpeed)
 	{
@@ -803,17 +850,24 @@ void CMenus::RenderDemoPlayerSliceSavePopup(CUIRect MainView)
 	const IDemoPlayer::CInfo *pInfo = DemoPlayer()->BaseInfo();
 
 	CUIRect Box;
-	MainView.Margin(150.0f, &Box);
+	if(Ui()->InTerminal())
+	{
+		Box = RenderPopupBox(MainView, 150.0f, Localize("Export demo cut"), 9);
+	}
+	else
+	{
+		MainView.Margin(150.0f, &Box);
 
-	// background
-	Box.Draw(ColorRGBA(0.0f, 0.0f, 0.0f, 0.5f), IGraphics::CORNER_ALL, 15.0f);
-	Box.Margin(24.0f, &Box);
+		// background
+		Box.Draw(ColorRGBA(0.0f, 0.0f, 0.0f, 0.5f), IGraphics::CORNER_ALL, 15.0f);
+		Box.Margin(24.0f, &Box);
 
-	// title
-	CUIRect Title;
-	Box.HSplitTop(24.0f, &Title, &Box);
+		// title
+		CUIRect Title;
+		Box.HSplitTop(24.0f, &Title, &Box);
+		Ui()->DoLabel(&Title, Localize("Export demo cut"), 24.0f, TEXTALIGN_MC);
+	}
 	Box.HSplitTop(20.0f, nullptr, &Box);
-	Ui()->DoLabel(&Title, Localize("Export demo cut"), 24.0f, TEXTALIGN_MC);
 
 	// slice times
 	CUIRect SliceTimesBar, SliceInterval, SliceLength;
@@ -1140,12 +1194,19 @@ void CMenus::RenderDemoBrowser(CUIRect MainView)
 	MainView.Draw(ms_ColorTabbarActive, IGraphics::CORNER_B, 10.0f);
 	MainView.Margin(10.0f, &MainView);
 	MainView.HSplitBottom(22.0f * 2.0f + 5.0f, &ListView, &ButtonsView);
-	ListView.VSplitRight(205.0f, &ListView, &DetailsView);
-	ListView.VSplitRight(5.0f, &ListView, nullptr);
+	const bool ShowDetails = !Ui()->InTerminal() || m_DemoDetailsVisible.value_or(MainView.w >= 1000.0f);
+	if(TerminalShortcut('i'))
+		m_DemoDetailsVisible = !ShowDetails;
+	if(ShowDetails)
+	{
+		ListView.VSplitRight(Ui()->InTerminal() ? 370.0f : 205.0f, &ListView, &DetailsView);
+		ListView.VSplitRight(5.0f, &ListView, nullptr);
+	}
 
 	bool WasListboxItemActivated;
 	RenderDemoBrowserList(ListView, WasListboxItemActivated);
-	RenderDemoBrowserDetails(DetailsView);
+	if(ShowDetails)
+		RenderDemoBrowserDetails(DetailsView);
 	RenderDemoBrowserButtons(ButtonsView, WasListboxItemActivated);
 }
 
@@ -1211,7 +1272,7 @@ void CMenus::RenderDemoBrowserList(CUIRect ListView, bool &WasListboxItemActivat
 
 	CUIRect Headers, ListBox;
 	ListView.HSplitTop(ms_ListheaderHeight, &Headers, &ListBox);
-	Headers.Draw(ColorRGBA(1.0f, 1.0f, 1.0f, 0.25f), IGraphics::CORNER_T, 5.0f);
+	Headers.Draw(ColorRGBA(1.0f, 1.0f, 1.0f, Ui()->InTerminal() ? 0.1f : 0.25f), IGraphics::CORNER_T, 5.0f);
 	ListBox.Draw(ColorRGBA(0.0f, 0.0f, 0.0f, 0.15f), IGraphics::CORNER_B, 5.0f);
 
 	for(auto &Col : s_aCols)
@@ -1222,11 +1283,12 @@ void CMenus::RenderDemoBrowserList(CUIRect ListView, bool &WasListboxItemActivat
 		}
 	}
 
+	const bool InTerminal = Ui()->InTerminal();
 	for(int i = std::size(s_aCols) - 1; i >= 0; i--)
 	{
 		if(s_aCols[i].m_Direction == 1)
 		{
-			Headers.VSplitRight(s_aCols[i].m_Width, &Headers, &s_aCols[i].m_Rect);
+			Headers.VSplitRight(InTerminal && s_aCols[i].m_Id == COL_DATE ? 210.0f : s_aCols[i].m_Width, &Headers, &s_aCols[i].m_Rect);
 		}
 	}
 
@@ -1245,7 +1307,8 @@ void CMenus::RenderDemoBrowserList(CUIRect ListView, bool &WasListboxItemActivat
 				TextRender()->SetFontPreset(EFontPreset::ICON_FONT);
 				TextRender()->SetRenderFlags(ETextRenderFlags::TEXT_RENDER_FLAG_ONLY_ADVANCE_WIDTH | ETextRenderFlags::TEXT_RENDER_FLAG_NO_X_BEARING | ETextRenderFlags::TEXT_RENDER_FLAG_NO_Y_BEARING);
 			}
-			const int ButtonPressed = DoButton_GridHeader(&Col.m_Id, Col.m_FontIcon ? Col.m_pCaption : Localize(Col.m_pCaption), g_Config.m_BrDemoSort == Col.m_Sort, &Col.m_Rect, Col.m_FontIcon ? TEXTALIGN_MC : TEXTALIGN_ML);
+			const bool AlignRight = InTerminal && Col.m_Id != COL_DEMONAME;
+			const int ButtonPressed = DoButton_GridHeader(&Col.m_Id, Col.m_FontIcon ? Col.m_pCaption : Localize(Col.m_pCaption), g_Config.m_BrDemoSort == Col.m_Sort, &Col.m_Rect, AlignRight ? TEXTALIGN_MR : (Col.m_FontIcon ? TEXTALIGN_MC : TEXTALIGN_ML));
 			if(Col.m_pTooltip != nullptr)
 			{
 				Ui()->DoToolTip(&Col.m_Id, &Col.m_Rect, Localize(Col.m_pTooltip));
@@ -1373,7 +1436,7 @@ void CMenus::RenderDemoBrowserDetails(CUIRect DetailsView)
 	const float FontSize = 12.0f;
 	CDemoItem *pItem = m_DemolistSelectedIndex >= 0 ? m_vpFilteredDemos[m_DemolistSelectedIndex] : nullptr;
 
-	Header.Draw(ColorRGBA(1.0f, 1.0f, 1.0f, 0.25f), IGraphics::CORNER_T, 5.0f);
+	Header.Draw(ColorRGBA(1.0f, 1.0f, 1.0f, Ui()->InTerminal() ? 0.1f : 0.25f), IGraphics::CORNER_T, 5.0f);
 	const char *pHeaderLabel;
 	if(pItem == nullptr)
 		pHeaderLabel = Localize("No demo selected");
@@ -1391,6 +1454,11 @@ void CMenus::RenderDemoBrowserDetails(CUIRect DetailsView)
 
 	if(pItem == nullptr || pItem->m_IsDir)
 		return;
+	if(Ui()->InTerminal())
+	{
+		RenderTerminalDemoDetails(Contents, *pItem);
+		return;
+	}
 
 	char aBuf[256];
 	CUIRect Left, Right;
@@ -1487,6 +1555,18 @@ void CMenus::RenderDemoBrowserDetails(CUIRect DetailsView)
 	Contents.HSplitTop(4.0f, nullptr, &Contents);
 }
 
+const CMenus::CDemoItem *CMenus::SelectedDemo() const
+{
+	// The list is empty until the page is rendered for the first time
+	return m_DemolistSelectedIndex >= 0 && (size_t)m_DemolistSelectedIndex < m_vpFilteredDemos.size() ? m_vpFilteredDemos[m_DemolistSelectedIndex] : nullptr;
+}
+
+bool CMenus::CanEditSelectedDemo() const
+{
+	const CDemoItem *pItem = SelectedDemo();
+	return pItem != nullptr && m_aCurrentDemoFolder[0] != '\0' && str_comp(pItem->m_aFilename, "..") != 0 && pItem->m_StorageType == IStorage::TYPE_SAVE;
+}
+
 void CMenus::RenderDemoBrowserButtons(CUIRect ButtonsView, bool WasListboxItemActivated)
 {
 	const auto &&SetIconMode = [&](bool Enable) {
@@ -1506,6 +1586,18 @@ void CMenus::RenderDemoBrowserButtons(CUIRect ButtonsView, bool WasListboxItemAc
 	ButtonsView.HSplitTop(5.0f, nullptr, &ButtonsView);
 	ButtonsView.HSplitMid(&ButtonBarTop, &ButtonBarBottom, 5.0f);
 
+	const auto &&TextButtonWidth = [&](const char *pText) { return TextRender()->TextWidth(16.0f, pText) + 20.0f; };
+	bool ShowTexts = false;
+	if(Ui()->InTerminal())
+	{
+		float TextWidths = 180.0f;
+		for(const char *pText : {Localize("Refresh"), Localize("Demos directory"), Localize("Delete"), Localize("Rename"), Localize("Play")})
+			TextWidths += TextButtonWidth(pText) + 10.0f;
+		ShowTexts = TextWidths <= ButtonBarBottom.w;
+	}
+	const auto &&ButtonLabel = [&](const char *pIcon, const char *pText) { return ShowTexts ? pText : pIcon; };
+	const auto &&ButtonWidth = [&](const char *pText) { return ShowTexts ? TextButtonWidth(pText) : ButtonBarBottom.h * 3.0f; };
+
 	// quick search
 	{
 		CUIRect DemoSearch;
@@ -1515,17 +1607,19 @@ void CMenus::RenderDemoBrowserButtons(CUIRect ButtonsView, bool WasListboxItemAc
 		{
 			RefreshFilteredDemos();
 			DemolistOnUpdate(false);
+			if(Ui()->InTerminal() && m_DemolistSelectedIndex == -1)
+				DemolistOnUpdate(true);
 		}
 	}
 
 	// refresh button
 	{
 		CUIRect RefreshButton;
-		ButtonBarBottom.VSplitLeft(ButtonBarBottom.h * 3.0f, &RefreshButton, &ButtonBarBottom);
+		ButtonBarBottom.VSplitLeft(ButtonWidth(Localize("Refresh")), &RefreshButton, &ButtonBarBottom);
 		ButtonBarBottom.VSplitLeft(ButtonBarBottom.h / 2.0f, nullptr, &ButtonBarBottom);
 		SetIconMode(true);
 		static CButtonContainer s_RefreshButton;
-		if(DoButton_Menu(&s_RefreshButton, FontIcon::ARROW_ROTATE_RIGHT, 0, &RefreshButton) || Input()->KeyPress(KEY_F5) || (Input()->KeyPress(KEY_R) && Input()->ModifierIsPressed()))
+		if(DoButton_Menu(&s_RefreshButton, ButtonLabel(FontIcon::ARROW_ROTATE_RIGHT, Localize("Refresh")), 0, &RefreshButton) || Input()->KeyPress(KEY_F5) || (Input()->KeyPress(KEY_R) && Input()->ModifierIsPressed()))
 		{
 			SetIconMode(false);
 			DemolistPopulate();
@@ -1552,7 +1646,7 @@ void CMenus::RenderDemoBrowserButtons(CUIRect ButtonsView, bool WasListboxItemAc
 	if(m_DemolistSelectedIndex >= 0 && m_vpFilteredDemos[m_DemolistSelectedIndex]->m_StorageType != IStorage::TYPE_ALL)
 	{
 		CUIRect DemosDirectoryButton;
-		ButtonBarBottom.VSplitLeft(ButtonBarBottom.h * 10.0f, &DemosDirectoryButton, &ButtonBarBottom);
+		ButtonBarBottom.VSplitLeft(ShowTexts ? TextButtonWidth(Localize("Demos directory")) : ButtonBarBottom.h * 10.0f, &DemosDirectoryButton, &ButtonBarBottom);
 		ButtonBarBottom.VSplitLeft(ButtonBarBottom.h / 2.0f, nullptr, &ButtonBarBottom);
 		static CButtonContainer s_DemosDirectoryButton;
 		if(DoButton_Menu(&s_DemosDirectoryButton, Localize("Demos directory"), 0, &DemosDirectoryButton))
@@ -1568,11 +1662,12 @@ void CMenus::RenderDemoBrowserButtons(CUIRect ButtonsView, bool WasListboxItemAc
 	if(m_DemolistSelectedIndex >= 0)
 	{
 		CUIRect PlayButton;
-		ButtonBarBottom.VSplitRight(ButtonBarBottom.h * 3.0f, &ButtonBarBottom, &PlayButton);
+		const char *pPlayLabel = m_vpFilteredDemos[m_DemolistSelectedIndex]->m_IsDir ? ButtonLabel(FontIcon::FOLDER_OPEN, Localize("Open")) : ButtonLabel(FontIcon::PLAY, Localize("Play"));
+		ButtonBarBottom.VSplitRight(ButtonWidth(pPlayLabel), &ButtonBarBottom, &PlayButton);
 		ButtonBarBottom.VSplitRight(ButtonBarBottom.h, &ButtonBarBottom, nullptr);
 		SetIconMode(true);
 		static CButtonContainer s_PlayButton;
-		const bool ActivateSelectedItem = DoButton_Menu(&s_PlayButton, (m_DemolistSelectedIndex >= 0 && m_vpFilteredDemos[m_DemolistSelectedIndex]->m_IsDir) ? FontIcon::FOLDER_OPEN : FontIcon::PLAY, 0, &PlayButton) || WasListboxItemActivated ||
+		const bool ActivateSelectedItem = DoButton_Menu(&s_PlayButton, pPlayLabel, 0, &PlayButton) || WasListboxItemActivated ||
 						  Ui()->ConsumeHotkey(CUi::HOTKEY_ENTER) ||
 						  (Input()->KeyPress(KEY_P) && !GameClient()->m_GameConsole.IsActive() && !m_DemoSearchInput.IsActive());
 		SetIconMode(false);
@@ -1630,15 +1725,15 @@ void CMenus::RenderDemoBrowserButtons(CUIRect ButtonsView, bool WasListboxItemAc
 	{
 		if(m_aCurrentDemoFolder[0] != '\0')
 		{
-			if(str_comp(m_vpFilteredDemos[m_DemolistSelectedIndex]->m_aFilename, "..") != 0 && m_vpFilteredDemos[m_DemolistSelectedIndex]->m_StorageType == IStorage::TYPE_SAVE)
+			if(CanEditSelectedDemo())
 			{
 				// rename button
 				CUIRect RenameButton;
-				ButtonBarBottom.VSplitRight(ButtonBarBottom.h * 3.0f, &ButtonBarBottom, &RenameButton);
+				ButtonBarBottom.VSplitRight(ButtonWidth(Localize("Rename")), &ButtonBarBottom, &RenameButton);
 				ButtonBarBottom.VSplitRight(ButtonBarBottom.h / 2.0f, &ButtonBarBottom, nullptr);
 				SetIconMode(true);
 				static CButtonContainer s_RenameButton;
-				if(DoButton_Menu(&s_RenameButton, FontIcon::PENCIL, 0, &RenameButton))
+				if(DoButton_Menu(&s_RenameButton, ButtonLabel(FontIcon::PENCIL, Localize("Rename")), 0, &RenameButton))
 				{
 					SetIconMode(false);
 					m_Popup = POPUP_RENAME_DEMO;
@@ -1661,9 +1756,9 @@ void CMenus::RenderDemoBrowserButtons(CUIRect ButtonsView, bool WasListboxItemAc
 				// delete button
 				static CButtonContainer s_DeleteButton;
 				CUIRect DeleteButton;
-				ButtonBarBottom.VSplitRight(ButtonBarBottom.h * 3.0f, &ButtonBarBottom, &DeleteButton);
+				ButtonBarBottom.VSplitRight(ButtonWidth(Localize("Delete")), &ButtonBarBottom, &DeleteButton);
 				ButtonBarBottom.VSplitRight(ButtonBarBottom.h / 2.0f, &ButtonBarBottom, nullptr);
-				if(DoButton_Menu(&s_DeleteButton, FontIcon::TRASH, 0, &DeleteButton) || Ui()->ConsumeHotkey(CUi::HOTKEY_DELETE) || (Input()->KeyPress(KEY_D) && !GameClient()->m_GameConsole.IsActive() && !m_DemoSearchInput.IsActive()))
+				if(DoButton_Menu(&s_DeleteButton, ButtonLabel(FontIcon::TRASH, Localize("Delete")), 0, &DeleteButton) || Ui()->ConsumeHotkey(CUi::HOTKEY_DELETE) || (Input()->KeyPress(KEY_D) && !GameClient()->m_GameConsole.IsActive() && !m_DemoSearchInput.IsActive()))
 				{
 					SetIconMode(false);
 					char aBuf[128 + IO_MAX_PATH_LENGTH];
@@ -1681,11 +1776,11 @@ void CMenus::RenderDemoBrowserButtons(CUIRect ButtonsView, bool WasListboxItemAc
 			if(!m_vpFilteredDemos[m_DemolistSelectedIndex]->m_IsDir)
 			{
 				CUIRect RenderButton;
-				ButtonBarTop.VSplitRight(ButtonBarBottom.h * 3.0f, &ButtonBarTop, &RenderButton);
+				ButtonBarTop.VSplitRight(ButtonWidth(Localize("Render")), &ButtonBarTop, &RenderButton);
 				ButtonBarTop.VSplitRight(ButtonBarBottom.h, &ButtonBarTop, nullptr);
 				SetIconMode(true);
 				static CButtonContainer s_RenderButton;
-				if(DoButton_Menu(&s_RenderButton, FontIcon::VIDEO, 0, &RenderButton) || (Input()->KeyPress(KEY_R) && !GameClient()->m_GameConsole.IsActive() && !m_DemoSearchInput.IsActive()))
+				if(DoButton_Menu(&s_RenderButton, ButtonLabel(FontIcon::VIDEO, Localize("Render")), 0, &RenderButton) || (Input()->KeyPress(KEY_R) && !GameClient()->m_GameConsole.IsActive() && !m_DemoSearchInput.IsActive()))
 				{
 					SetIconMode(false);
 					m_Popup = POPUP_RENDER_DEMO;

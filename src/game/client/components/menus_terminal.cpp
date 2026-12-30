@@ -514,10 +514,10 @@ const char *CMenus::TerminalProblem() const
 	if(!pTerminal->ReportsKeyRelease())
 	{
 		if(Is("tmux") || Is("screen"))
-			return Localize("Keys cannot be held in tmux and screen because they do not report when keys are released. Start the client outside of them.");
+			return Localize("Press a key once to hold it and again to release it. Start the client outside of tmux and screen to hold keys as usual.");
 		if(Is("WezTerm"))
-			return Localize("Set enable_kitty_keyboard = true in the configuration of WezTerm to be able to hold keys.");
-		return Localize("Keys cannot be held because this terminal does not report when they are released. Use for example kitty, Ghostty, foot, Alacritty or iTerm2.");
+			return Localize("Press a key once to hold it and again to release it. Set enable_kitty_keyboard = true in the configuration of WezTerm to hold keys as usual.");
+		return Localize("Press a key once to hold it and again to release it. Use for example kitty, Ghostty, foot, Alacritty or iTerm2 to hold keys as usual.");
 	}
 	if(Is("iTerm2") && !g_Config.m_TermRightClick)
 		return Localize("Enable \"Right click reported to apps, does not open menu\" in the pointer settings of iTerm2 to hook with the right mouse button.");
@@ -600,7 +600,7 @@ void CMenus::RenderSettingsTerminal(CUIRect MainView)
 	DoInfo(Localize("Character size"), aBuf);
 	DoInfo(Localize("Graphics"), apGraphics[(int)pTerminal->Graphics()]);
 	DoInfo(Localize("Colors"), apColors[(int)pTerminal->Colors()]);
-	DoInfo(Localize("Hold keys"), pTerminal->ReportsKeyRelease() ? Localize("Yes") : Localize("No"));
+	DoInfo(Localize("Hold keys"), pTerminal->ReportsKeyRelease() ? Localize("Yes") : Localize("Press again to release"));
 	DoInfo(Localize("Mouse position"), pTerminal->ReportsMousePixels() ? Localize("Pixels") : Localize("Characters"));
 	DoInfo(Localize("Images"), pTerminal->SupportsImages() ? Localize("Yes") : Localize("No"));
 

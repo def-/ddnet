@@ -85,6 +85,12 @@ public:
 
 	void OnConsoleInit() override;
 	bool OnInput(const IInput::CEvent &Event) override;
+	void OnUpdate() override;
+
+	// Whether a key with this command is currently held
+	bool IsHeld(const char *pCommand) const;
+	// Whether no other key has the same bind
+	bool IsUnique(int Key) const;
 
 	// DDRace
 
@@ -93,5 +99,11 @@ public:
 private:
 	char *m_aapKeyBindings[KeyModifier::COMBINATION_COUNT][KEY_LAST];
 	std::vector<CBindSlot> m_vActiveBinds;
+
+	// Only used in terminals that do not report when keys are released
+	std::vector<CBindSlot> m_vInterruptedBinds;
+	static const char *TerminalBind(int Key);
+	void HoldKey(int Key, const char *pBind);
+	void ReleaseHeldKeys(const char *pCommand);
 };
 #endif

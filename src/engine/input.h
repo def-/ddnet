@@ -87,6 +87,16 @@ public:
 	 */
 	virtual bool KeyPress(int Key) const = 0;
 	virtual int FindKeyByName(const char *pKeyName) const = 0;
+	/**
+	 * Returns whether keys are released when this happens on the keyboard. Some terminals do not report it, so
+	 * keys are released after a short time there unless @link HoldKey @endlink is called when they are pressed.
+	 */
+	virtual bool ReportsKeyRelease() const = 0;
+	/**
+	 * Keeps a key pressed until it is pressed again. This is only necessary if key releases are not reported.
+	 */
+	virtual void HoldKey(int Key) = 0;
+	virtual void ReleaseHeldKey(int Key) = 0;
 
 	// joystick
 	class IJoystick

@@ -48,6 +48,7 @@ public:
 	void OnRender() override;
 	void OnMessage(int MsgType, void *pRawMsg) override;
 	bool OnCursorMove(float x, float y, IInput::ECursorType CursorType) override;
+	bool OnInput(const IInput::CEvent &Event) override;
 	void OnConsoleInit() override;
 	virtual void OnPlayerDeath();
 
@@ -55,10 +56,13 @@ public:
 	void ClampMousePos();
 	vec2 PointerMousePos() const;
 	void ResetInput(int Dummy);
+	// Whether the arrow keys aim instead of the mouse, which is only possible in some terminals
+	bool AimsWithArrowKeys() const;
 
 private:
 	float m_LastPointerScrollTime = 0.0f;
 	vec2 PointerScrollMovement();
+	bool AimWithKey(int Key);
 
 	static void ConKeyInputState(IConsole::IResult *pResult, void *pUserData);
 	static void ConKeyInputCounter(IConsole::IResult *pResult, void *pUserData);

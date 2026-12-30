@@ -651,9 +651,11 @@ void CTerminal::HandleEvents(std::vector<CTerminalEvent> &vEvents)
 {
 	if(vEvents.empty())
 		return;
+	const std::chrono::nanoseconds Now = time_get_nanoseconds();
 	const CLockScope Lock(m_Lock);
 	for(CTerminalEvent &Event : vEvents)
 	{
+		Event.m_Time = Now;
 		switch(Event.m_Type)
 		{
 		case CTerminalEvent::EType::REPLY_STATUS:

@@ -123,9 +123,11 @@ class CHud : public CComponent
 	void RenderTerminalTeamScore(float &y);
 	void RenderTerminalScore(float &y);
 	void RenderTerminalMovementInformation(int ClientId, float &y);
-	void RenderTerminalSpectatorHud(float &y);
+	void RenderTerminalSpectatorHud(float &x, float y);
 	void RenderTerminalNotices();
+	void RenderTerminalKeys(float Width, bool Playing);
 	void RenderTerminalHud();
+	bool m_TerminalKeysExplained = false;
 
 	static constexpr float MOVEMENT_INFORMATION_LINE_HEIGHT = 8.0f;
 

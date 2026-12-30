@@ -2651,6 +2651,8 @@ if(CLIENT)
     terminal/terminal.h
     terminal/terminal_cells.cpp
     terminal/terminal_cells.h
+    terminal/terminal_held_keys.cpp
+    terminal/terminal_held_keys.h
     terminal/terminal_input.cpp
     terminal/terminal_input.h
     terminal/unicode_width.cpp
@@ -2676,6 +2678,7 @@ if(CLIENT)
     components/background.h
     components/binds.cpp
     components/binds.h
+    components/binds_terminal.cpp
     components/broadcast.cpp
     components/broadcast.h
     components/camera.cpp
@@ -2690,6 +2693,7 @@ if(CLIENT)
     components/console.h
     components/controls.cpp
     components/controls.h
+    components/controls_terminal.cpp
     components/countryflags.cpp
     components/countryflags.h
     components/damageind.cpp
@@ -3559,6 +3563,8 @@ if((GTEST_FOUND OR DOWNLOAD_GTEST) AND SERVER)
     src/engine/client/terminal/terminal.h
     src/engine/client/terminal/terminal_cells.cpp
     src/engine/client/terminal/terminal_cells.h
+    src/engine/client/terminal/terminal_held_keys.cpp
+    src/engine/client/terminal/terminal_held_keys.h
     src/engine/client/terminal/terminal_input.cpp
     src/engine/client/terminal/terminal_input.h
     src/engine/client/terminal/unicode_width.cpp

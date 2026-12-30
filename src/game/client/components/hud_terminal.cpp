@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <string>
+#include <vector>
 
 static constexpr float COLUMN_WIDTH = 10.0f;
 static constexpr float ROW_HEIGHT = 20.0f;
@@ -279,12 +280,10 @@ void CHud::RenderTerminalMovementInformation(int ClientId, float &y)
 	}
 }
 
-void CHud::RenderTerminalSpectatorHud(float &y)
+void CHud::RenderTerminalSpectatorHud(float &x, float y)
 {
 	char aText[128];
 	SpectatorHudText(aText, sizeof(aText));
-	y -= ROW_HEIGHT;
-	float x = Ui()->Screen()->w;
 	if(Client()->State() != IClient::STATE_DEMOPLAYBACK && GameClient()->m_Camera.SpectatingPlayer() && GameClient()->m_Camera.CanUseAutoSpecCamera() && g_Config.m_ClSpecAutoSync)
 	{
 		const bool AutoCamera = GameClient()->m_Camera.m_AutoSpecCamera;
@@ -338,6 +337,65 @@ void CHud::RenderTerminalNotices()
 		RenderNotice(Localize("Connection Problems…"), BAD_COLOR);
 	if(ShowTeambalanceWarning())
 		RenderNotice(Localize("Please balance teams!"), MODE_COLOR);
+}
+
+// Shows which keys are held and the ones that replace the usual keys if key releases are not reported
+void CHud::RenderTerminalKeys(float Width, bool Playing)
+{
+	if(Playing && !m_TerminalKeysExplained)
+	{
+		m_TerminalKeysExplained = true;
+		GameClient()->m_Chat.Echo(Localize("This terminal does not report when keys are released. Press a key once to hold it and again to release it."));
+	}
+	if(GameClient()->m_Chat.IsActive())
+		return;
+
+	std::vector<CUi::CTerminalHint> vHints;
+	const auto &&AddBind = [&](const char *pCommand, const char *pText) {
+		char aKey[64];
+		GameClient()->m_Binds.GetKey(pCommand, aKey, sizeof(aKey));
+		if(aKey[0] == '\0')
+			return;
+		const bool Held = GameClient()->m_Binds.IsHeld(pCommand);
+		vHints.push_back({Ui()->TerminalKeyName(aKey), pText, Held ? TextRender()->DefaultTextColor() : DIM_COLOR, Held});
+	};
+	if(GameClient()->m_Emoticon.IsActive() || GameClient()->m_Spectator.IsActive())
+	{
+		vHints = {{"↑↓←→", Localize("Select"), DIM_COLOR}, {"Enter", Localize("Ok"), DIM_COLOR}, {"Esc", Localize("Close"), DIM_COLOR}};
+		if(GameClient()->m_Spectator.IsActive() && GameClient()->m_MultiView.IsActivated())
+			vHints.push_back({"Space", Localize("Show/hide player"), DIM_COLOR});
+	}
+	else
+	{
+		if(Playing)
+		{
+			AddBind("+left", Localize("Left"));
+			AddBind("+right", Localize("Right"));
+			AddBind("+jump", Localize("Jump"));
+			AddBind("+hook", Localize("Hook"));
+			AddBind("+fire", Localize("Fire"));
+			if(GameClient()->m_Controls.AimsWithArrowKeys())
+				vHints.push_back({"↑↓←→ , .", Localize("Aim"), DIM_COLOR});
+		}
+		else
+		{
+			if(GameClient()->m_Snap.m_SpecInfo.m_SpectatorId == SPEC_FREEVIEW && GameClient()->m_Controls.AimsWithArrowKeys())
+				vHints.push_back({"↑↓←→", Localize("Move"), DIM_COLOR});
+			AddBind("spectate_previous", Localize("Previous"));
+			AddBind("spectate_next", Localize("Next"));
+			AddBind("+spectate", Localize("Players"));
+		}
+		AddBind("+scoreboard", Localize("Score"));
+		AddBind("+show_chat; chat all", Localize("Chat"));
+		vHints.push_back({"Esc", Localize("Menu"), DIM_COLOR});
+	}
+
+	CUIRect Bar;
+	Ui()->Screen()->HSplitBottom(ROW_HEIGHT, nullptr, &Bar);
+	Bar.w = Width;
+	Bar.Draw(CUi::TERMINAL_HUD_COLOR, IGraphics::CORNER_NONE, 0.0f);
+	Bar.VMargin(COLUMN_WIDTH, &Bar);
+	Ui()->DrawTerminalHints(Bar, vHints, TEXTALIGN_ML);
 }
 
 // The icons of the normal HUD would only have a few pixels, so everything is shown as text
@@ -405,12 +463,15 @@ void CHud::RenderTerminalHud()
 		RenderTerminalLabel(x, 0.0f, aText, DIM_COLOR, CUi::TERMINAL_HUD_COLOR, TEXTALIGN_MR);
 	}
 
-	// Lower right corner
-	float RightY = Screen.h;
+	// Bottom
+	float RightY = Screen.h - ROW_HEIGHT;
+	x = Screen.w;
 	if(Spectating && g_Config.m_ClShowhudSpectator)
-		RenderTerminalSpectatorHud(RightY);
-	else
-		RightY -= ROW_HEIGHT;
+		RenderTerminalSpectatorHud(x, RightY);
+	if(!Input()->ReportsKeyRelease() && Client()->State() == IClient::STATE_ONLINE && (Playing || Spectating))
+		RenderTerminalKeys(x, Playing);
+
+	// Lower right corner
 	if(g_Config.m_ClShowhudScore && !GameOver)
 	{
 		if(GameClient()->IsTeamPlay() && GameClient()->m_Snap.m_pGameDataObj)

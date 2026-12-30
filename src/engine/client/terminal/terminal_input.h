@@ -1,6 +1,7 @@
 #ifndef ENGINE_CLIENT_TERMINAL_TERMINAL_INPUT_H
 #define ENGINE_CLIENT_TERMINAL_TERMINAL_INPUT_H
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -55,6 +56,7 @@ public:
 	};
 
 	EType m_Type;
+	std::chrono::nanoseconds m_Time{0};
 	int m_Key = 0;
 	EAction m_Action = EAction::PRESS;
 	int m_Modifiers = 0;

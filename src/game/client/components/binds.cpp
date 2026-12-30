@@ -137,17 +137,19 @@ bool CBinds::OnInput(const IInput::CEvent &Event)
 			m_HandlingNewBind = true;
 			const auto &&OnKeyPress = [&](int Mask) {
 				// Have to copy bind because it can unbind itself during ExecuteLineStroked
-				const std::string BindCopy = m_aapKeyBindings[Mask][Event.m_Key];
+				const std::string BindCopy = Get(Event.m_Key, Mask);
+				if(!Input()->ReportsKeyRelease())
+					HoldKey(Event.m_Key, BindCopy.c_str());
 				Console()->ExecuteLineStroked(true, BindCopy.c_str(), IConsole::CLIENT_ID_UNSPECIFIED);
 				m_vActiveBinds.emplace_back(Event.m_Key, Mask);
 			};
 
-			if(m_aapKeyBindings[ModifierMask][Event.m_Key])
+			if(Get(Event.m_Key, ModifierMask)[0] != '\0')
 			{
 				OnKeyPress(ModifierMask);
 				Handled = true;
 			}
-			else if(m_aapKeyBindings[KeyModifier::NONE][Event.m_Key] &&
+			else if(Get(Event.m_Key, KeyModifier::NONE)[0] != '\0' &&
 				ModifierMask != ((1 << KeyModifier::CTRL) | (1 << KeyModifier::SHIFT)) &&
 				ModifierMask != ((1 << KeyModifier::GUI) | (1 << KeyModifier::SHIFT)))
 			{
@@ -159,11 +161,11 @@ bool CBinds::OnInput(const IInput::CEvent &Event)
 		else
 		{
 			// Repeat active bind while key is held down
-			// Have to check for nullptr again because the previous execute can unbind itself
-			if(m_aapKeyBindings[ActiveBind->m_ModifierMask][ActiveBind->m_Key])
+			// Have to check for an empty bind again because the previous execute can unbind itself
+			if(Get(*ActiveBind)[0] != '\0')
 			{
 				// Have to copy bind because it can unbind itself during ExecuteLineStroked
-				const std::string BindCopy = m_aapKeyBindings[ActiveBind->m_ModifierMask][ActiveBind->m_Key];
+				const std::string BindCopy = Get(*ActiveBind);
 				Console()->ExecuteLineStroked(true, BindCopy.c_str(), IConsole::CLIENT_ID_UNSPECIFIED);
 			}
 			Handled = true;
@@ -181,13 +183,13 @@ bool CBinds::OnInput(const IInput::CEvent &Event)
 			{
 				return;
 			}
-			// Have to check for nullptr again because the previous execute can unbind itself
-			if(!m_aapKeyBindings[Bind.m_ModifierMask][Bind.m_Key])
+			// Have to check for an empty bind again because the previous execute can unbind itself
+			if(Get(Bind)[0] == '\0')
 			{
 				return;
 			}
 			// Have to copy bind because it can unbind itself during ExecuteLineStroked
-			const std::string BindCopy = m_aapKeyBindings[Bind.m_ModifierMask][Bind.m_Key];
+			const std::string BindCopy = Get(Bind);
 			Console()->ExecuteLineStroked(false, BindCopy.c_str(), IConsole::CLIENT_ID_UNSPECIFIED);
 		};
 
@@ -238,7 +240,9 @@ const char *CBinds::Get(int KeyId, int ModifierCombination) const
 {
 	dbg_assert(KeyId >= KEY_FIRST && KeyId < KEY_LAST, "KeyId invalid");
 	dbg_assert(ModifierCombination >= KeyModifier::NONE && ModifierCombination < KeyModifier::COMBINATION_COUNT, "ModifierCombination invalid");
-	return m_aapKeyBindings[ModifierCombination][KeyId] ? m_aapKeyBindings[ModifierCombination][KeyId] : "";
+	if(m_aapKeyBindings[ModifierCombination][KeyId])
+		return m_aapKeyBindings[ModifierCombination][KeyId];
+	return ModifierCombination == KeyModifier::NONE && !Input()->ReportsKeyRelease() ? TerminalBind(KeyId) : "";
 }
 
 const char *CBinds::Get(const CBindSlot &BindSlot) const

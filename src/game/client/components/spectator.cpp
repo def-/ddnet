@@ -183,6 +183,9 @@ bool CSpectator::OnInput(const IInput::CEvent &Event)
 		return true;
 	}
 
+	if(IsActive() && !Input()->ReportsKeyRelease() && (Event.m_Flags & IInput::FLAG_PRESS) != 0 && OnTerminalInput(Event.m_Key))
+		return true;
+
 	if(g_Config.m_ClSpectatorMouseclicks)
 	{
 		if(GameClient()->m_Snap.m_SpecInfo.m_Active && !IsActive() && !GameClient()->m_MultiView.IsActivated() &&

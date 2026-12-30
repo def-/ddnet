@@ -839,12 +839,15 @@ public:
 		std::string m_Key;
 		const char *m_pText;
 		ColorRGBA m_TextColor = ColorRGBA(1.0f, 1.0f, 1.0f, 0.6f);
+		bool m_Active = false;
 	};
 	// Returns the part of the rect that is covered by the hints
 	CUIRect DrawTerminalHints(CUIRect Rect, const std::vector<CTerminalHint> &vHints, int Align) const;
 	static CUIRect TerminalPopupRect(const CUIRect &Screen, vec2 Size);
 	// Frame with a text in the upper part of the screen, the hints are part of the lower line
 	void DrawTerminalMessage(const char *pTitle, const char *pText, ColorRGBA LineColor, const std::vector<CTerminalHint> &vHints);
+	// Selects the nearest of the entries in the direction of the pressed arrow key, returns whether the selection changed
+	bool MoveSelectorWithArrowKeys(vec2 &Selector, const std::vector<vec2> &vPositions, vec2 EntrySize) const;
 	// Key of the bind with a readable name for hints, empty if nothing is bound
 	std::string TerminalKeyName(const char *pKey) const;
 	// The tooltip of the widget has the whole text if it does not fit into the label

@@ -17,12 +17,6 @@
 #include <cstdlib>
 #include <iterator>
 
-using namespace std::chrono_literals;
-
-// Keys are repeated after a longer delay for the first time
-static constexpr std::chrono::nanoseconds FIRST_HOLD_TIME = 550ms;
-static constexpr std::chrono::nanoseconds REPEAT_HOLD_TIME = 150ms;
-
 class CModifierKeys
 {
 public:
@@ -91,7 +85,6 @@ int CInput_Terminal::Update()
 	for(const int Key : m_vReleaseKeys)
 		ReleaseKey(Key);
 	m_vReleaseKeys.clear();
-	ReleaseExpiredKeys();
 
 	const auto &&HandleText = [this](const char *pText) {
 		if(m_TextInputActive)
@@ -103,6 +96,10 @@ int CInput_Terminal::Update()
 	std::vector<CTerminalEvent> vNewEvents;
 	m_pTerminal->TakeEvents(vNewEvents);
 	std::move(vNewEvents.begin(), vNewEvents.end(), std::back_inserter(m_vEvents));
+
+	std::vector<CTerminalHeldKeys::CChange> vChanges;
+	m_HeldKeys.Update(m_vEvents.empty() ? time_get_nanoseconds() : m_vEvents.front().m_Time, vChanges);
+	HandleChanges(vChanges);
 
 	// The state of the modifiers must not change until the key that was pressed with them is handled
 	bool Pressed = false;
@@ -169,18 +166,18 @@ void CInput_Terminal::ReleaseAllKeys()
 {
 	for(int Key = KEY_FIRST; Key < KEY_JOYSTICK_BUTTON_0; Key++)
 		ReleaseKey(Key);
-	m_vHeldKeys.clear();
+	m_HeldKeys.ReleaseAll();
 }
 
-void CInput_Terminal::ReleaseExpiredKeys()
+void CInput_Terminal::ReleaseHeldKey(int Key)
 {
-	const std::chrono::nanoseconds Now = time_get_nanoseconds();
-	for(const CHeldKey &HeldKey : m_vHeldKeys)
-	{
-		if(Now >= HeldKey.m_ReleaseTime)
-			ReleaseKey(HeldKey.m_Key);
-	}
-	std::erase_if(m_vHeldKeys, [Now](const CHeldKey &HeldKey) { return Now >= HeldKey.m_ReleaseTime; });
+	if(m_HeldKeys.Release(Key))
+		m_vReleaseKeys.push_back(Key);
+}
+
+bool CInput_Terminal::ReportsKeyRelease() const
+{
+	return m_pTerminal->ReportsKeyRelease();
 }
 
 void CInput_Terminal::UpdateModifiers(int Modifiers, int Key)
@@ -241,47 +238,33 @@ void CInput_Terminal::HandleKey(const CTerminalEvent &Event, bool HasText)
 	const int Modifiers = HasText ? Event.m_Modifiers & ~TerminalModifier::SHIFT : Event.m_Modifiers;
 	m_FrameModifiers = Modifiers;
 	UpdateModifiers(Modifiers, Key);
-	if(Modifiers != 0)
+	std::vector<CTerminalHeldKeys::CChange> vChanges;
+	m_HeldKeys.Press(Key, Event.m_Time, vChanges);
+	if(Modifiers == 0 && !m_TextInputActive)
 	{
-		ReleaseKey(Key);
-		AddKeyEvent(Key, IInput::FLAG_PRESS);
-		m_vReleaseKeys.push_back(Key);
-	}
-	else if(m_TextInputActive)
-	{
-		AddKeyEvent(Key, IInput::FLAG_PRESS | IInput::FLAG_RELEASE);
-	}
-	else
-	{
-		HandleKeyWithoutRelease(Key);
-	}
-}
-
-void CInput_Terminal::HandleKeyWithoutRelease(int Key)
-{
-	const std::chrono::nanoseconds Now = time_get_nanoseconds();
-	// Only the key that was pressed last is repeated by the terminal
-	for(CHeldKey &HeldKey : m_vHeldKeys)
-	{
-		if(HeldKey.m_Key != Key)
-			HeldKey.m_ReleaseTime = Now + FIRST_HOLD_TIME;
-	}
-
-	const auto HeldKey = std::find_if(m_vHeldKeys.begin(), m_vHeldKeys.end(), [Key](const CHeldKey &Other) { return Other.m_Key == Key; });
-	if(HeldKey == m_vHeldKeys.end())
-	{
-		AddKeyEvent(Key, IInput::FLAG_PRESS);
-		m_vHeldKeys.push_back({Key, 1, Now, Now + FIRST_HOLD_TIME});
+		HandleChanges(vChanges);
 		return;
 	}
+	m_HeldKeys.Release(Key);
+	if(Modifiers == 0)
+	{
+		AddKeyEvent(Key, IInput::FLAG_PRESS | IInput::FLAG_RELEASE);
+		return;
+	}
+	ReleaseKey(Key);
+	AddKeyEvent(Key, IInput::FLAG_PRESS);
+	m_vReleaseKeys.push_back(Key);
+}
 
-	const bool Repeated = HeldKey->m_NumEvents > 1 && Now - HeldKey->m_LastEvent < REPEAT_HOLD_TIME;
-	if(!Repeated)
-		ReleaseKey(Key);
-	AddKeyEvent(Key, IInput::FLAG_PRESS | (Repeated ? IInput::FLAG_REPEAT : 0));
-	HeldKey->m_NumEvents++;
-	HeldKey->m_LastEvent = Now;
-	HeldKey->m_ReleaseTime = Now + (Repeated ? REPEAT_HOLD_TIME : FIRST_HOLD_TIME);
+void CInput_Terminal::HandleChanges(const std::vector<CTerminalHeldKeys::CChange> &vChanges)
+{
+	for(const CTerminalHeldKeys::CChange &Change : vChanges)
+	{
+		if(Change.m_Action == CTerminalHeldKeys::EAction::RELEASE)
+			ReleaseKey(Change.m_Key);
+		else
+			AddKeyEvent(Change.m_Key, IInput::FLAG_PRESS | (Change.m_Action == CTerminalHeldKeys::EAction::REPEAT ? IInput::FLAG_REPEAT : 0));
+	}
 }
 
 bool CInput_Terminal::HandleEditKey(const CTerminalEvent &Event)

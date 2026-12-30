@@ -517,7 +517,13 @@ CUIRect CUi::DrawTerminalHints(CUIRect Rect, const std::vector<CTerminalHint> &v
 	{
 		// The no-break spaces cover the lines of frames
 		const CTerminalHint &Hint = vHints[Index];
-		TextRender()->TextColor(mix(Accent.r, 1.0f, 0.35f), mix(Accent.g, 1.0f, 0.35f), mix(Accent.b, 1.0f, 0.35f), 1.0f);
+		if(Hint.m_Active)
+		{
+			const CUIRect Background = {x - m_CellSize.x, Rect.y, KeyWidth(Hint) + TextRender()->TextWidth(FontSize, Hint.m_pText) + Space, m_CellSize.y};
+			Background.Draw(Accent, IGraphics::CORNER_NONE, 0.0f);
+		}
+		const float KeyBrightness = Hint.m_Active ? 1.0f : 0.35f;
+		TextRender()->TextColor(mix(Accent.r, 1.0f, KeyBrightness), mix(Accent.g, 1.0f, KeyBrightness), mix(Accent.b, 1.0f, KeyBrightness), 1.0f);
 		TextRender()->Text(x, Rect.y, TerminalFontSize(true), (Hint.m_Key + "\u00A0").c_str());
 		x += KeyWidth(Hint);
 		TextRender()->TextColor(Hint.m_TextColor);
@@ -553,6 +559,29 @@ void CUi::DrawTerminalMessage(const char *pTitle, const char *pText, ColorRGBA L
 	TextRender()->Text(Line.x - 10.0f, Line.y, 16.0f, "\u00A0");
 }
 
+bool CUi::MoveSelectorWithArrowKeys(vec2 &Selector, const std::vector<vec2> &vPositions, vec2 EntrySize) const
+{
+	const auto &&IsPressed = [this](int Key) { return Input()->KeyPress(Key) ? 1.0f : 0.0f; };
+	const vec2 Direction(IsPressed(KEY_RIGHT) - IsPressed(KEY_LEFT), IsPressed(KEY_DOWN) - IsPressed(KEY_UP));
+	const vec2 *pNearest = nullptr;
+	float NearestCost = 0.0f;
+	for(const vec2 &Position : vPositions)
+	{
+		const vec2 Offset = (Position - Selector) / EntrySize;
+		const float Distance = dot(Offset, Direction);
+		const float SideDistance = absolute(dot(Offset, vec2(Direction.y, Direction.x)));
+		const float Cost = Distance + 4.0f * SideDistance;
+		if(Distance > 0.01f && SideDistance <= Distance && (pNearest == nullptr || Cost < NearestCost))
+		{
+			pNearest = &Position;
+			NearestCost = Cost;
+		}
+	}
+	if(pNearest != nullptr)
+		Selector = *pNearest;
+	return pNearest != nullptr;
+}
+
 void CUi::DoTerminalLabel(const void *pId, const CUIRect *pWidget, const CUIRect *pLabel, const char *pText)
 {
 	const bool Hot = CheckActiveItem(pId) || HotItem() == pId;
@@ -565,6 +594,13 @@ void CUi::DoTerminalLabel(const void *pId, const CUIRect *pWidget, const CUIRect
 
 std::string CUi::TerminalKeyName(const char *pKey) const
 {
+	static constexpr const char *const KEY_SYMBOLS[][2] = {{"left", "←"}, {"right", "→"}, {"up", "↑"}, {"down", "↓"}, {"minus", "-"}, {"equals", "="}, {"comma", ","}, {"period", "."},
+		{"slash", "/"}, {"backslash", "\\"}, {"semicolon", ";"}, {"apostrophe", "'"}, {"leftbracket", "["}, {"rightbracket", "]"}, {"grave", "`"}};
+	for(const auto &[pName, pSymbol] : KEY_SYMBOLS)
+	{
+		if(str_comp(pKey, pName) == 0)
+			return pSymbol;
+	}
 	for(const char *pModifier : {"lalt", "lctrl", "lshift", "lgui"})
 	{
 		if(str_comp(pKey, pModifier) == 0)

@@ -130,6 +130,9 @@ public:
 	bool KeyIsPressed(int Key) const override;
 	bool KeyPress(int Key) const override;
 	int FindKeyByName(const char *pKeyName) const override;
+	bool ReportsKeyRelease() const override { return true; }
+	void HoldKey(int Key) override {}
+	void ReleaseHeldKey(int Key) override {}
 
 	size_t NumJoysticks() const override { return m_vJoysticks.size(); }
 	CJoystick *GetJoystick(size_t Index) override { return &m_vJoysticks[Index]; }

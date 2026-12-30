@@ -24,6 +24,7 @@ class CEmoticon : public CComponent
 	static void ConKeyEmoticon(IConsole::IResult *pResult, void *pUserData);
 	static void ConEmote(IConsole::IResult *pResult, void *pUserData);
 
+	bool OnTerminalInput(int Key);
 	void RenderTerminal(vec2 Center);
 
 public:

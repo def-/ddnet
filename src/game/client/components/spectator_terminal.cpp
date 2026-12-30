@@ -20,6 +20,24 @@ static constexpr float MIN_COLUMN_WIDTH = 150.0f;
 static constexpr float MAX_COLUMN_WIDTH = 240.0f;
 static constexpr int PREFERRED_ROWS = 16;
 
+bool CSpectator::OnTerminalInput(int Key)
+{
+	switch(Key)
+	{
+	case KEY_RETURN:
+		m_Active = false; // spectates the selected entry
+		return true;
+	case KEY_SPACE:
+	case KEY_UP:
+	case KEY_DOWN:
+	case KEY_LEFT:
+	case KEY_RIGHT:
+		return true;
+	default:
+		return false;
+	}
+}
+
 void CSpectator::RenderTerminal()
 {
 	std::vector<int> vClientIds;
@@ -48,8 +66,11 @@ void CSpectator::RenderTerminal()
 	View.Margin(vec2(20.0f, ROW_HEIGHT), &View);
 
 	const vec2 Pointer = Screen.Center() + m_SelectorMouse;
-	const bool Pressed = Input()->KeyPress(KEY_MOUSE_1);
+	const bool UsesArrowKeys = !Input()->ReportsKeyRelease();
+	const bool Pressed = Input()->KeyPress(KEY_MOUSE_1) || (UsesArrowKeys && Input()->KeyPress(KEY_SPACE));
+	std::vector<vec2> vPositions;
 	const auto &&DoEntry = [&](const CUIRect &Rect, int SelectorId, bool Current) {
+		vPositions.push_back(Rect.Center() - Screen.Center());
 		const bool Selected = Rect.Inside(Pointer);
 		if(Selected)
 			m_SelectedSpectatorId = SelectorId;
@@ -133,4 +154,6 @@ void CSpectator::RenderTerminal()
 		Ui()->DoLabel(&Name, aName, Selected ? 20.0f : 16.0f, TEXTALIGN_ML);
 	}
 	TextRender()->TextColor(TextRender()->DefaultTextColor());
+	if(UsesArrowKeys && Ui()->MoveSelectorWithArrowKeys(m_SelectorMouse, vPositions, vec2(ColumnWidth, ROW_HEIGHT)))
+		GameClient()->StopFollowingPointer();
 }

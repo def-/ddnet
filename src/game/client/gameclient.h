@@ -605,6 +605,9 @@ public:
 
 	void OnReset();
 
+	// Something is selected with the keyboard until the mouse is moved again
+	void StopFollowingPointer() { m_PointerUsed = false; }
+
 	size_t ComponentCount() const { return m_vpAll.size(); }
 
 	// hooks

@@ -2,12 +2,15 @@
 
 #include <engine/client/terminal/terminal.h>
 #include <engine/client/terminal/terminal_cells.h>
+#include <engine/client/terminal/terminal_held_keys.h>
 #include <engine/client/terminal/terminal_input.h>
 #include <engine/client/terminal/unicode_width.h>
 #include <engine/keys.h>
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <chrono>
 #include <set>
 #include <string>
 #include <string_view>
@@ -339,6 +342,98 @@ TEST(TerminalInput, UnterminatedStringDoesNotGrowForever)
 	const std::vector<CTerminalEvent> vEvents = Parse(Parser, "b");
 	ASSERT_FALSE(vEvents.empty());
 	ExpectText(vEvents.back(), "b");
+}
+
+// Presses the key at the times and returns when it was held, all times are in milliseconds
+static std::string HeldTimes(CTerminalHeldKeys &HeldKeys, int Start, const std::vector<std::pair<int, int>> &vPresses, bool Hold, int ShownKey)
+{
+	std::string Result;
+	std::vector<CTerminalHeldKeys::CChange> vChanges;
+	size_t NumPresses = 0;
+	for(int Time = 0; Time < 5000; Time++)
+	{
+		const std::chrono::milliseconds Now(Start + Time);
+		HeldKeys.Update(Now, vChanges);
+		for(; NumPresses < vPresses.size() && vPresses[NumPresses].first == Time; NumPresses++)
+		{
+			const int Key = vPresses[NumPresses].second;
+			HeldKeys.Press(Key, Now, vChanges);
+			if(Hold && Key != KEY_SPACE && !vChanges.empty() && vChanges.back() == CTerminalHeldKeys::CChange{Key, CTerminalHeldKeys::EAction::PRESS})
+				HeldKeys.Hold(Key);
+		}
+		for(const CTerminalHeldKeys::CChange &Change : vChanges)
+		{
+			if(Change.m_Key != ShownKey || Change.m_Action == CTerminalHeldKeys::EAction::REPEAT)
+				continue;
+			Result += Change.m_Action == CTerminalHeldKeys::EAction::PRESS ? (Result.empty() ? "" : " ") : "-";
+			Result += std::to_string(Time);
+		}
+		vChanges.clear();
+	}
+	return Result;
+}
+
+static std::vector<std::pair<int, int>> RepeatedKey(int Key, int Delay, int Interval, int End)
+{
+	std::vector<std::pair<int, int>> vPresses = {{0, Key}};
+	for(int Time = Delay; Time < End; Time += Interval)
+		vPresses.emplace_back(Time, Key);
+	return vPresses;
+}
+
+TEST(TerminalHeldKeys, ShortPress)
+{
+	CTerminalHeldKeys HeldKeys;
+	EXPECT_EQ(HeldTimes(HeldKeys, 0, {{0, KEY_SPACE}, {180, KEY_SPACE}, {600, KEY_SPACE}}, true, KEY_SPACE), "0-60 180-240 600-660");
+}
+
+TEST(TerminalHeldKeys, TapToHoldAndRelease)
+{
+	CTerminalHeldKeys HeldKeys;
+	EXPECT_EQ(HeldTimes(HeldKeys, 0, {{0, KEY_D}, {1000, KEY_D}, {1500, KEY_D}, {1900, KEY_D}}, true, KEY_D), "0-1000 1500-1900");
+	EXPECT_EQ(HeldTimes(HeldKeys, 10000, {{0, KEY_D}, {200, KEY_A}, {1000, KEY_D}}, true, KEY_D), "0-1000");
+}
+
+TEST(TerminalHeldKeys, RepeatedKeyIsReleased)
+{
+	for(const auto &[Delay, Interval] : {std::pair(375, 90), std::pair(250, 33), std::pair(660, 40), std::pair(225, 25), std::pair(500, 92)})
+	{
+		SCOPED_TRACE(Delay);
+		CTerminalHeldKeys HeldKeys;
+		const std::vector<std::pair<int, int>> vPresses = RepeatedKey(KEY_D, Delay, Interval, 2000);
+		// The delay is not known yet, so the first repeat looks like another press
+		const std::string First = HeldTimes(HeldKeys, 0, vPresses, true, KEY_D);
+		EXPECT_EQ(First.substr(0, First.rfind('-')), "0-" + std::to_string(Delay) + " " + std::to_string(Delay + Interval));
+
+		const std::string Second = HeldTimes(HeldKeys, 10000, vPresses, true, KEY_D);
+		EXPECT_EQ(Second.substr(0, 2), "0-");
+		const int Released = std::stoi(Second.substr(2));
+		EXPECT_GT(Released, vPresses.back().first + Interval);
+		EXPECT_LE(Released, vPresses.back().first + 130);
+		EXPECT_EQ(Second.find(' '), std::string::npos);
+	}
+}
+
+TEST(TerminalHeldKeys, OtherKeyStopsRepeats)
+{
+	CTerminalHeldKeys HeldKeys;
+	std::vector<std::pair<int, int>> vPresses = RepeatedKey(KEY_D, 250, 33, 1000);
+	HeldTimes(HeldKeys, 0, vPresses, true, KEY_D);
+	vPresses.emplace_back(vPresses.back().first + 20, KEY_SPACE);
+	vPresses.emplace_back(2000, KEY_D);
+	EXPECT_EQ(HeldTimes(HeldKeys, 10000, vPresses, true, KEY_D), "0-2000");
+}
+
+TEST(TerminalHeldKeys, LateRepeat)
+{
+	CTerminalHeldKeys HeldKeys;
+	HeldTimes(HeldKeys, 0, RepeatedKey(KEY_D, 250, 33, 1000), true, KEY_D);
+
+	std::vector<std::pair<int, int>> vPresses = {{0, KEY_D}, {250, KEY_D}, {283, KEY_D}};
+	for(const int Gap : {110, 0, 33, 33, 110, 0, 33, 110})
+		vPresses.emplace_back(vPresses.back().first + Gap, KEY_D);
+	const std::string Times = HeldTimes(HeldKeys, 10000, vPresses, true, KEY_D);
+	EXPECT_EQ(std::count(Times.begin(), Times.end(), ' '), 1) << Times;
 }
 
 TEST(TerminalUnicode, Width)

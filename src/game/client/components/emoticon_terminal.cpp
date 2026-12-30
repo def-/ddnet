@@ -11,6 +11,8 @@
 #include <game/client/ui.h>
 #include <game/localization.h>
 
+#include <vector>
+
 class CEmoticonText
 {
 public:
@@ -51,8 +53,26 @@ void CEmoticon::RenderTerminalBubble(vec2 Left, int Emoticon, float Alpha) const
 	TextRender()->TextColor(TextRender()->DefaultTextColor());
 }
 
+bool CEmoticon::OnTerminalInput(int Key)
+{
+	switch(Key)
+	{
+	case KEY_RETURN:
+		m_Active = false; // sends the selected emote
+		return true;
+	case KEY_UP:
+	case KEY_DOWN:
+	case KEY_LEFT:
+	case KEY_RIGHT:
+		return true;
+	default:
+		return false;
+	}
+}
+
 void CEmoticon::RenderTerminal(vec2 Center)
 {
+	std::vector<vec2> vPositions;
 	const auto &&DrawCircle = [&](float Radius, ColorRGBA Color) {
 		Graphics()->TextureClear();
 		Graphics()->QuadsBegin();
@@ -61,7 +81,8 @@ void CEmoticon::RenderTerminal(vec2 Center)
 		Graphics()->QuadsEnd();
 	};
 	const auto &&DoEntry = [&](int Index, int Num, float Radius, const char *pText, ColorRGBA Color, bool Selected) {
-		const vec2 Position = Center + direction(2.0f * pi * Index / Num) * Radius;
+		vPositions.push_back(direction(2.0f * pi * Index / Num) * Radius);
+		const vec2 Position = Center + vPositions.back();
 		const float Width = TextRender()->TextWidth(20.0f, pText) + 20.0f;
 		const vec2 TopLeft = Ui()->SnapToCells(Position - vec2(Width / 2.0f, 10.0f));
 		const CUIRect Rect = {TopLeft.x, TopLeft.y, Width, 20.0f};
@@ -87,4 +108,6 @@ void CEmoticon::RenderTerminal(vec2 Center)
 		m_SelectedEyeEmote = -1;
 	}
 	TextRender()->TextColor(TextRender()->DefaultTextColor());
+	if(!Input()->ReportsKeyRelease() && Ui()->MoveSelectorWithArrowKeys(m_SelectorMouse, vPositions, vec2(1.0f, 1.0f)))
+		GameClient()->StopFollowingPointer();
 }

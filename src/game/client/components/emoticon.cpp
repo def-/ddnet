@@ -74,7 +74,7 @@ bool CEmoticon::OnInput(const IInput::CEvent &Event)
 		OnRelease();
 		return true;
 	}
-	return false;
+	return IsActive() && !Input()->ReportsKeyRelease() && (Event.m_Flags & IInput::FLAG_PRESS) != 0 && OnTerminalInput(Event.m_Key);
 }
 
 void CEmoticon::OnRender()

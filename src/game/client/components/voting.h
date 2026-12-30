@@ -37,6 +37,8 @@ class CVoting : public CComponent
 	void Callvote(const char *pType, const char *pValue, const char *pReason);
 
 	void RenderBars(CUIRect Bars) const;
+	void RenderTerminalBars(CUIRect Bars) const;
+	void RenderTerminal(int Seconds) const;
 
 public:
 	CVoting();

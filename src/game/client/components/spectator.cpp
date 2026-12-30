@@ -171,8 +171,7 @@ bool CSpectator::OnCursorMove(float x, float y, IInput::ECursorType CursorType)
 	if(!m_Active)
 		return false;
 
-	Ui()->ConvertMouseMove(&x, &y, CursorType);
-	m_SelectorMouse += vec2(x, y);
+	Ui()->MoveSelector(m_SelectorMouse, vec2(x, y), CursorType, Ui()->Screen()->Size());
 	return true;
 }
 
@@ -215,6 +214,40 @@ bool CSpectator::OnInput(const IInput::CEvent &Event)
 void CSpectator::OnRelease()
 {
 	OnReset();
+}
+
+int CSpectator::SpectatorId() const
+{
+	return Client()->State() == IClient::STATE_DEMOPLAYBACK ? GameClient()->m_DemoSpecId : GameClient()->m_Snap.m_SpecInfo.m_SpectatorId;
+}
+
+void CSpectator::PressPlayer(int ClientId)
+{
+	if(!GameClient()->m_MultiView.IsActivated())
+	{
+		Spectate(ClientId);
+		return;
+	}
+
+	if(GameClient()->m_MultiView.Team() != GameClient()->m_Teams.Team(ClientId))
+	{
+		GameClient()->m_MultiView.Reset();
+		Spectate(ClientId);
+		m_MultiViewActivateDelay = Client()->LocalTime() + 0.3f;
+		return;
+	}
+
+	GameClient()->m_MultiView.ToggleView(ClientId);
+	const int SpectatorId = GameClient()->m_Snap.m_SpecInfo.m_SpectatorId;
+	if(SpectatorId >= 0 && GameClient()->m_MultiView.IsViewed(SpectatorId))
+		return;
+	const int NewClientId = GameClient()->m_MultiView.FindFirstViewed();
+	if(NewClientId != SPEC_FREEVIEW)
+	{
+		GameClient()->m_MultiView.ClearView(NewClientId);
+		GameClient()->m_MultiView.ViewPlayer(NewClientId);
+		Spectate(NewClientId);
+	}
 }
 
 void CSpectator::OnRender()
@@ -267,6 +300,12 @@ void CSpectator::OnRender()
 
 	m_WasActive = true;
 	m_SelectedSpectatorId = NO_SELECTION;
+
+	if(Ui()->InTerminal())
+	{
+		RenderTerminal();
+		return;
+	}
 
 	// draw background
 	float Width = 400 * 3.0f * Graphics()->ScreenAspect();
@@ -497,37 +536,7 @@ void CSpectator::OnRender()
 			m_SelectedSpectatorId = GameClient()->m_Snap.m_apInfoByDDTeamName[i]->m_ClientId;
 			PlayerSelected = true;
 			if(MousePressed)
-			{
-				if(GameClient()->m_MultiView.IsActivated())
-				{
-					if(GameClient()->m_MultiView.Team() == DDTeam)
-					{
-						GameClient()->m_MultiView.ToggleView(m_SelectedSpectatorId);
-						const int SpectatorId = GameClient()->m_Snap.m_SpecInfo.m_SpectatorId;
-
-						if(SpectatorId < 0 || !GameClient()->m_MultiView.IsViewed(SpectatorId))
-						{
-							int NewClientId = GameClient()->m_MultiView.FindFirstViewed();
-							if(NewClientId != SPEC_FREEVIEW)
-							{
-								GameClient()->m_MultiView.ClearView(NewClientId);
-								GameClient()->m_MultiView.ViewPlayer(NewClientId);
-								Spectate(NewClientId);
-							}
-						}
-					}
-					else
-					{
-						GameClient()->m_MultiView.Reset();
-						Spectate(m_SelectedSpectatorId);
-						m_MultiViewActivateDelay = Client()->LocalTime() + 0.3f;
-					}
-				}
-				else
-				{
-					Spectate(m_SelectedSpectatorId);
-				}
-			}
+				PressPlayer(m_SelectedSpectatorId);
 		}
 		float TeeAlpha;
 		if(Client()->State() == IClient::STATE_DEMOPLAYBACK &&

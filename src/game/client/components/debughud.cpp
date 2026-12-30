@@ -12,6 +12,8 @@
 #include <game/client/prediction/entities/character.h>
 #include <game/localization.h>
 
+#include <algorithm>
+
 static constexpr int64_t GRAPH_MAX_VALUES = 128;
 
 CDebugHud::CDebugHud() :
@@ -25,7 +27,7 @@ void CDebugHud::RenderNetCorrections()
 	if(!g_Config.m_Debug || g_Config.m_DbgGraphs || !GameClient()->m_Snap.m_pLocalCharacter || !GameClient()->m_Snap.m_pLocalPrevCharacter)
 		return;
 
-	const float Height = 300.0f;
+	const float Height = Ui()->HudHeight();
 	const float Width = Height * Graphics()->ScreenAspect();
 	Graphics()->MapScreenToSize(Width, Height);
 
@@ -36,12 +38,13 @@ void CDebugHud::RenderNetCorrections()
 	const CCharacter *pCharacter = GameClient()->m_GameWorld.GetCharacterById(GameClient()->m_Snap.m_LocalClientId);
 
 	const float FontSize = 5.0f;
-	const float LineHeight = FontSize + 1.0f;
+	const float LineHeight = std::max(FontSize + 1.0f, TextRender()->CharacterSize().y);
+	const float LabelWidth = Ui()->InTerminal() ? 40.0f * TextRender()->CharacterSize().x : 90.0f;
 
 	float y = 50.0f;
 	char aBuf[128];
 	const auto &&RenderRow = [&](const char *pLabel, const char *pValue) {
-		TextRender()->Text(Width - 100.0f, y, FontSize, pLabel);
+		TextRender()->Text(Width - 10.0f - LabelWidth, y, FontSize, pLabel);
 		TextRender()->Text(Width - 10.0f - TextRender()->TextWidth(FontSize, pValue), y, FontSize, pValue);
 		y += LineHeight;
 	};
@@ -98,7 +101,7 @@ void CDebugHud::RenderTuning()
 	const CTuningParams *pZoneTuning = !GameClient()->m_GameWorld.m_WorldConfig.m_UseTuneZones || pCharacter == nullptr ? nullptr : GameClient()->GetTuning(pCharacter->GetOverriddenTuneZone());
 	const CTuningParams *pActiveTuning = pZoneTuning == nullptr ? pGlobalTuning : pZoneTuning;
 
-	const float Height = 300.0f;
+	const float Height = Ui()->HudHeight();
 	const float Width = Height * Graphics()->ScreenAspect();
 	Graphics()->MapScreenToSize(Width, Height);
 
@@ -117,12 +120,12 @@ void CDebugHud::RenderTuning()
 		x += 10.0f;
 		TextRender()->Text(x, y, FontSize, pCol3);
 
-		y += FontSize + 1.0f;
+		y += std::max(FontSize + 1.0f, TextRender()->CharacterSize().y);
 
 		if(y >= Height - 80.0f)
 		{
 			y = StartY;
-			StartX += 130.0f;
+			StartX += std::max(130.0f, 44.0f * TextRender()->CharacterSize().x);
 		}
 	};
 
@@ -171,9 +174,9 @@ void CDebugHud::RenderTuning()
 	Graphics()->MapScreenToSize(Graphics()->ScreenWidth(), Graphics()->ScreenHeight());
 	// Make sure graph positions and sizes are aligned with pixels to avoid lines overlapping graph edges
 	const float GraphSpacing = std::round(Graphics()->ScreenWidth() / 100.0f);
-	const float GraphW = std::round(Graphics()->ScreenWidth() / 4.0f);
+	const float GraphW = std::round(Graphics()->ScreenWidth() / (Ui()->InTerminal() ? 2.7f : 4.0f));
 	const float GraphH = std::round(Graphics()->ScreenHeight() / 6.0f);
-	const float GraphX = GraphW;
+	const float GraphX = std::min(GraphW, Graphics()->ScreenWidth() - 2.0f * GraphW - 2.0f * GraphSpacing);
 	const float GraphY = Graphics()->ScreenHeight() - GraphH - GraphSpacing;
 
 	const int StepSizeRampGraph = 270;
@@ -248,7 +251,7 @@ void CDebugHud::RenderHint()
 	if(!g_Config.m_Debug)
 		return;
 
-	const float Height = 300.0f;
+	const float Height = Ui()->HudHeight();
 	const float Width = Height * Graphics()->ScreenAspect();
 	Graphics()->MapScreenToSize(Width, Height);
 

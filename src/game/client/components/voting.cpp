@@ -2,6 +2,7 @@
 /* If you are missing that file, acquire a complete release at teeworlds.com.                */
 #include "voting.h"
 
+#include <base/math.h>
 #include <base/str.h>
 #include <base/time.h>
 
@@ -14,6 +15,9 @@
 #include <game/client/components/sounds.h>
 #include <game/client/gameclient.h>
 #include <game/localization.h>
+
+#include <algorithm>
+#include <string>
 
 void CVoting::ConCallvote(IConsole::IResult *pResult, void *pUserData)
 {
@@ -346,6 +350,12 @@ void CVoting::Render()
 		return;
 	}
 
+	if(Ui()->InTerminal())
+	{
+		RenderTerminal(Seconds);
+		return;
+	}
+
 	CUIRect View = {0.0f, 60.0f, 120.0f, 38.0f};
 	View.Draw(ColorRGBA(0.0f, 0.0f, 0.0f, 0.4f), IGraphics::CORNER_R, 3.0f);
 	View.Margin(3.0f, &View);
@@ -398,6 +408,57 @@ void CVoting::Render()
 	Ui()->DoLabel(&RightColumn, aBuf, 6.0f, TEXTALIGN_MR);
 
 	TextRender()->TextColor(TextRender()->DefaultTextColor());
+}
+
+void CVoting::RenderTerminal(int Seconds) const
+{
+	Ui()->MapScreen();
+	CUIRect View = {0.0f, 160.0f, std::min(500.0f, Ui()->Screen()->w), 120.0f};
+	char aBuf[256];
+	str_format(aBuf, sizeof(aBuf), Localize("%ds left"), Seconds);
+	Ui()->DrawTerminalFrame(&View, CUi::TERMINAL_POPUP_COLOR.WithAlpha(0.85f), Ui()->AccentColor(), Localize("Vote"), aBuf);
+	View.Margin(20.0f, &View);
+
+	SLabelProperties Props;
+	Props.m_EllipsisAtEnd = true;
+	CUIRect Row;
+	View.HSplitTop(20.0f, &Row, &View);
+	Props.m_MaxWidth = Row.w;
+	Ui()->DoLabel(&Row, VoteDescription(), 20.0f, TEXTALIGN_ML, Props);
+
+	View.HSplitTop(20.0f, &Row, &View);
+	str_format(aBuf, sizeof(aBuf), "%s %s", Localize("Reason:"), VoteReason());
+	Props.m_MaxWidth = Row.w;
+	Ui()->DoLabel(&Row, aBuf, 16.0f, TEXTALIGN_ML, Props);
+
+	View.HSplitTop(20.0f, &Row, &View);
+	RenderTerminalBars(Row);
+
+	View.HSplitTop(20.0f, &Row, &View);
+	const auto &&DoChoice = [&](const char *pCommand, const char *pLabel, int Choice, ColorRGBA Color, int Align) {
+		char aKey[64];
+		GameClient()->m_Binds.GetKey(pCommand, aKey, sizeof(aKey));
+		Ui()->DrawTerminalHints(Row, {{Ui()->TerminalKeyName(aKey), pLabel, TakenChoice() == Choice ? Color : ColorRGBA(1.0f, 1.0f, 1.0f, 0.85f)}}, Align);
+	};
+	DoChoice("vote yes", Localize("Vote yes"), 1, ColorRGBA(0.3f, 0.95f, 0.3f), TEXTALIGN_ML);
+	DoChoice("vote no", Localize("Vote no"), -1, ColorRGBA(1.0f, 0.4f, 0.4f), TEXTALIGN_MR);
+}
+
+void CVoting::RenderTerminalBars(CUIRect Bars) const
+{
+	const int Columns = round_to_int(Bars.w / CUIRect::SnapWidth(10.0f));
+	const int Yes = m_Total == 0 ? 0 : Columns * m_Yes / m_Total;
+	const int No = m_Total == 0 ? 0 : Columns * m_No / m_Total;
+	std::string Line;
+	for(int Column = 0; Column < Columns; Column++)
+		Line += Column < Yes || Column >= Columns - No ? "━" : "─";
+	const int CharacterSize = str_length("━");
+	SLabelProperties Props;
+	Props.m_EnableWidthCheck = false;
+	Props.m_vColorSplits.emplace_back(0, Yes * CharacterSize, ColorRGBA(0.3f, 0.95f, 0.3f));
+	Props.m_vColorSplits.emplace_back(Yes * CharacterSize, (Columns - Yes - No) * CharacterSize, ColorRGBA(1.0f, 1.0f, 1.0f, 0.3f));
+	Props.m_vColorSplits.emplace_back((Columns - No) * CharacterSize, -1, ColorRGBA(1.0f, 0.4f, 0.4f));
+	Ui()->DoLabel(&Bars, Line.c_str(), 16.0f, TEXTALIGN_ML, Props);
 }
 
 void CVoting::RenderBars(CUIRect Bars) const

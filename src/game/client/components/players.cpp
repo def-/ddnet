@@ -881,7 +881,13 @@ void CPlayers::RenderPlayer(
 		return;
 
 	int QuadOffsetToEmoticon = NUM_WEAPONS * 2 + 2 + 2;
-	if((Player.m_PlayerFlags & PLAYERFLAG_CHATTING) && !GameClient()->m_aClients[ClientId].m_Afk)
+	const bool TerminalBubbles = !Ui()->ShowsDetails(64.0f);
+	const vec2 BubblePosition = Position + vec2(40.0f, -16.0f);
+	if((Player.m_PlayerFlags & PLAYERFLAG_CHATTING) && !GameClient()->m_aClients[ClientId].m_Afk && TerminalBubbles)
+	{
+		GameClient()->m_Emoticon.RenderTerminalBubble(BubblePosition, EMOTICON_DOTDOT, Alpha);
+	}
+	else if((Player.m_PlayerFlags & PLAYERFLAG_CHATTING) && !GameClient()->m_aClients[ClientId].m_Afk)
 	{
 		int CurEmoticon = (SPRITE_DOTDOT - SPRITE_OOP);
 		Graphics()->TextureSet(GameClient()->m_EmoticonsSkin.m_aSpriteEmoticons[CurEmoticon]);
@@ -893,7 +899,11 @@ void CPlayers::RenderPlayer(
 		Graphics()->QuadsSetRotation(0);
 	}
 
-	if(g_Config.m_ClAfkEmote && GameClient()->m_aClients[ClientId].m_Afk && ClientId != GameClient()->m_aLocalIds[!g_Config.m_ClDummy])
+	if(g_Config.m_ClAfkEmote && GameClient()->m_aClients[ClientId].m_Afk && ClientId != GameClient()->m_aLocalIds[!g_Config.m_ClDummy] && TerminalBubbles)
+	{
+		GameClient()->m_Emoticon.RenderTerminalBubble(BubblePosition, EMOTICON_ZZZ, Alpha);
+	}
+	else if(g_Config.m_ClAfkEmote && GameClient()->m_aClients[ClientId].m_Afk && ClientId != GameClient()->m_aLocalIds[!g_Config.m_ClDummy])
 	{
 		int CurEmoticon = (SPRITE_ZZZ - SPRITE_OOP);
 		Graphics()->TextureSet(GameClient()->m_EmoticonsSkin.m_aSpriteEmoticons[CurEmoticon]);
@@ -916,6 +926,12 @@ void CPlayers::RenderPlayer(
 
 			if(FromEnd < Client()->GameTickSpeed() / 5)
 				a = FromEnd / (Client()->GameTickSpeed() / 5.0f);
+
+			if(TerminalBubbles)
+			{
+				GameClient()->m_Emoticon.RenderTerminalBubble(BubblePosition, GameClient()->m_aClients[ClientId].m_Emoticon, a * Alpha);
+				return;
+			}
 
 			float h = 1;
 			if(SinceStart < Client()->GameTickSpeed() / 10)

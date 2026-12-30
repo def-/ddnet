@@ -23,6 +23,8 @@
 #include <game/client/ui.h>
 #include <game/localization.h>
 
+#include <string>
+
 // Horizontal spacing of the scoreboard contents, both to its edges and between columns
 static constexpr float MARGIN = 10.0f;
 static constexpr float ROUNDING = 7.5f;
@@ -220,14 +222,44 @@ void CScoreboard::RenderTitle(CUIRect TitleLabel, int Team, const char *pTitle, 
 	Ui()->DoLabel(&TitleLabel, pTitle, TitleFontSize, Team == TEAM_RED ? TEXTALIGN_ML : TEXTALIGN_MR, Props);
 }
 
+bool CScoreboard::UseTime() const
+{
+	const CNetObj_GameInfo *pGameInfoObj = GameClient()->m_Snap.m_pGameInfoObj;
+	const bool Race7 = Client()->IsSixup() && pGameInfoObj && pGameInfoObj->m_GameFlags & protocol7::GAMEFLAG_RACE;
+	return GameClient()->m_ReceivedDDNetPlayerFinishTimes || GameClient()->m_GameInfo.m_TimeScore || Race7;
+}
+
+void CScoreboard::FormatTitleScore(int Team, char *pScore, int ScoreSize) const
+{
+	pScore[0] = '\0';
+	if(GameClient()->IsTeamPlay())
+	{
+		const CNetObj_GameData *pGameDataObj = GameClient()->m_Snap.m_pGameDataObj;
+		if(pGameDataObj)
+		{
+			str_format(pScore, ScoreSize, "%d", Team == TEAM_RED ? pGameDataObj->m_TeamscoreRed : pGameDataObj->m_TeamscoreBlue);
+		}
+	}
+	else
+	{
+		if(GameClient()->m_Snap.m_SpecInfo.m_Active &&
+			GameClient()->m_Snap.m_SpecInfo.m_SpectatorId != SPEC_FREEVIEW &&
+			GameClient()->m_Snap.m_apPlayerInfos[GameClient()->m_Snap.m_SpecInfo.m_SpectatorId])
+		{
+			str_format(pScore, ScoreSize, "%d", GameClient()->m_Snap.m_apPlayerInfos[GameClient()->m_Snap.m_SpecInfo.m_SpectatorId]->m_Score);
+		}
+		else if(GameClient()->m_Snap.m_pLocalInfo)
+		{
+			str_format(pScore, ScoreSize, "%d", GameClient()->m_Snap.m_pLocalInfo->m_Score);
+		}
+	}
+}
+
 void CScoreboard::RenderTitleScore(CUIRect ScoreLabel, int Team, float TitleFontSize)
 {
 	// map best
 	char aScore[128] = "";
-	const CNetObj_GameInfo *pGameInfoObj = GameClient()->m_Snap.m_pGameInfoObj;
-	const bool TimeScore = GameClient()->m_GameInfo.m_TimeScore;
-	const bool Race7 = Client()->IsSixup() && pGameInfoObj && pGameInfoObj->m_GameFlags & protocol7::GAMEFLAG_RACE;
-	if(GameClient()->m_ReceivedDDNetPlayerFinishTimes || TimeScore || Race7)
+	if(UseTime())
 	{
 		if(GameClient()->m_MapBestTimeSeconds != FinishTime::UNSET)
 		{
@@ -241,26 +273,9 @@ void CScoreboard::RenderTitleScore(CUIRect ScoreLabel, int Team, float TitleFont
 			return;
 		}
 	}
-	else if(GameClient()->IsTeamPlay()) // normal score
+	else // normal score
 	{
-		const CNetObj_GameData *pGameDataObj = GameClient()->m_Snap.m_pGameDataObj;
-		if(pGameDataObj)
-		{
-			str_format(aScore, sizeof(aScore), "%d", Team == TEAM_RED ? pGameDataObj->m_TeamscoreRed : pGameDataObj->m_TeamscoreBlue);
-		}
-	}
-	else
-	{
-		if(GameClient()->m_Snap.m_SpecInfo.m_Active &&
-			GameClient()->m_Snap.m_SpecInfo.m_SpectatorId != SPEC_FREEVIEW &&
-			GameClient()->m_Snap.m_apPlayerInfos[GameClient()->m_Snap.m_SpecInfo.m_SpectatorId])
-		{
-			str_format(aScore, sizeof(aScore), "%d", GameClient()->m_Snap.m_apPlayerInfos[GameClient()->m_Snap.m_SpecInfo.m_SpectatorId]->m_Score);
-		}
-		else if(GameClient()->m_Snap.m_pLocalInfo)
-		{
-			str_format(aScore, sizeof(aScore), "%d", GameClient()->m_Snap.m_pLocalInfo->m_Score);
-		}
+		FormatTitleScore(Team, aScore, sizeof(aScore));
 	}
 
 	const float ScoreTextWidth = aScore[0] != '\0' ? TextRender()->TextWidth(TitleFontSize, aScore, -1, -1.0f, 0) : 0.0f;
@@ -297,10 +312,55 @@ void CScoreboard::RenderTitleBar(CUIRect TitleBar, int Team, const char *pTitle)
 	RenderTitleScore(ScoreLabel, Team, TitleFontSize);
 }
 
+void CScoreboard::RenderGameOverTitle(CUIRect Rect, float FontSize)
+{
+	const CNetObj_GameData *pGameDataObj = GameClient()->m_Snap.m_pGameDataObj;
+	if(!pGameDataObj)
+		return;
+
+	const char *pRedTeamName = GetTeamName(TEAM_RED);
+	const char *pBlueTeamName = GetTeamName(TEAM_BLUE);
+	char aTitle[256];
+	if(pGameDataObj->m_TeamscoreRed > pGameDataObj->m_TeamscoreBlue)
+	{
+		TextRender()->TextColor(TEAM_RED_TITLE_COLOR);
+		if(pRedTeamName == nullptr)
+		{
+			str_copy(aTitle, Localize("Red team wins!"));
+		}
+		else
+		{
+			str_format(aTitle, sizeof(aTitle), Localize("%s wins!"), pRedTeamName);
+		}
+	}
+	else if(pGameDataObj->m_TeamscoreBlue > pGameDataObj->m_TeamscoreRed)
+	{
+		TextRender()->TextColor(TEAM_BLUE_TITLE_COLOR);
+		if(pBlueTeamName == nullptr)
+		{
+			str_copy(aTitle, Localize("Blue team wins!"));
+		}
+		else
+		{
+			str_format(aTitle, sizeof(aTitle), Localize("%s wins!"), pBlueTeamName);
+		}
+	}
+	else
+	{
+		TextRender()->TextColor(ColorRGBA(0.91f, 0.78f, 0.33f, 1.0f));
+		str_copy(aTitle, Localize("Draw!"));
+	}
+	Ui()->DoLabel(&Rect, aTitle, FontSize, TEXTALIGN_MC);
+	TextRender()->TextColor(TextRender()->DefaultTextColor());
+}
+
 void CScoreboard::RenderGoals(CUIRect Goals)
 {
-	Goals.Draw(BACKGROUND_COLOR, IGraphics::CORNER_ALL, ROUNDING);
-	Goals.VMargin(5.0f, &Goals);
+	if(Ui()->InTerminal())
+		Goals.Draw(CUi::TERMINAL_POPUP_COLOR.WithAlpha(0.85f), IGraphics::CORNER_NONE, 0.0f);
+	else
+		Goals.Draw(BACKGROUND_COLOR, IGraphics::CORNER_ALL, ROUNDING);
+	Goals.VMargin(Ui()->InTerminal() ? 10.0f : 5.0f, &Goals);
 
 	const float FontSize = 10.0f;
 	const CNetObj_GameInfo *pGameInfoObj = GameClient()->m_Snap.m_pGameInfoObj;
@@ -325,17 +385,37 @@ void CScoreboard::RenderGoals(CUIRect Goals)
 	}
 }
 
+void CScoreboard::OpenPlayerPopup(float Height)
+{
+	float Width = POPUP_WIDTH;
+	if(Ui()->InTerminal())
+	{
+		const int NumRows = 1 + (m_ScoreboardPopupContext.m_IsLocal ? 0 : 3) + (m_ScoreboardPopupContext.m_IsSpectating ? 0 : 1);
+		Width = 210.0f;
+		Height = NumRows * 20.0f;
+	}
+	Ui()->DoPopupMenu(&m_ScoreboardPopupContext, Ui()->MouseX(), Ui()->MouseY(), Width, Height, &m_ScoreboardPopupContext, CScoreboardPopupContext::Render);
+}
+
 void CScoreboard::RenderSpectators(CUIRect Spectators)
 {
-	Spectators.Draw(BACKGROUND_COLOR, IGraphics::CORNER_ALL, ROUNDING);
-	constexpr float SpectatorCut = 5.0f;
-	Spectators.Margin(SpectatorCut, &Spectators);
+	const float SpectatorCut = Ui()->InTerminal() ? 10.0f : 5.0f;
+	if(Ui()->InTerminal())
+	{
+		Spectators.Draw(CUi::TERMINAL_POPUP_COLOR.WithAlpha(0.85f), IGraphics::CORNER_NONE, 0.0f);
+		Spectators.VMargin(SpectatorCut, &Spectators);
+	}
+	else
+	{
+		Spectators.Draw(BACKGROUND_COLOR, IGraphics::CORNER_ALL, ROUNDING);
+		Spectators.Margin(SpectatorCut, &Spectators);
+	}
 
 	CTextCursor Cursor;
 	Cursor.SetPosition(Spectators.TopLeft());
 	Cursor.m_FontSize = 11.0f;
 	Cursor.m_LineWidth = Spectators.w;
-	Cursor.m_MaxLines = round_truncate(Spectators.h / Cursor.m_FontSize);
+	Cursor.m_MaxLines = Ui()->InTerminal() ? 2 : round_truncate(Spectators.h / Cursor.m_FontSize);
 
 	int RemainingSpectators = 0;
 	for(const CNetObj_PlayerInfo *pInfo : GameClient()->m_Snap.m_apInfoByName)
@@ -457,8 +537,7 @@ void CScoreboard::RenderSpectators(CUIRect Spectators)
 								     (Client()->DummyConnected() && GameClient()->m_aLocalIds[1] == pInfo->m_ClientId);
 				m_ScoreboardPopupContext.m_IsSpectating = true;
 
-				Ui()->DoPopupMenu(&m_ScoreboardPopupContext, Ui()->MouseX(), Ui()->MouseY(), POPUP_WIDTH,
-					m_ScoreboardPopupContext.m_IsLocal ? 30.0f : 60.0f, &m_ScoreboardPopupContext, CScoreboardPopupContext::Render);
+				OpenPlayerPopup(m_ScoreboardPopupContext.m_IsLocal ? 30.0f : 60.0f);
 			}
 
 			if(Ui()->HotItem() == &m_aPlayers[pInfo->m_ClientId].m_PlayerButtonId ||
@@ -497,10 +576,11 @@ void CScoreboard::RenderScoreboard(CUIRect Scoreboard, int Team, int CountStart,
 	const bool TrueMilliseconds = GameClient()->m_ReceivedDDNetPlayerFinishTimesMillis;
 	const int NumPlayers = NumPlayersForSize >= 0 ? NumPlayersForSize : (CountEnd - CountStart);
 	const bool LowScoreboardWidth = Scoreboard.w < 350.0f;
+	const bool InTerminal = Ui()->InTerminal();
 
 	bool Race7 = Client()->IsSixup() && pGameInfoObj && pGameInfoObj->m_GameFlags & protocol7::GAMEFLAG_RACE;
 
-	const bool UseTime = Race7 || TimeScore || MillisecondScore;
+	const bool UseTime = this->UseTime();
 
 	// calculate measurements
 	float LineHeight;
@@ -508,7 +588,15 @@ void CScoreboard::RenderScoreboard(CUIRect Scoreboard, int Team, int CountStart,
 	float Spacing;
 	float RoundRadius;
 	float FontSize;
-	if(NumPlayers <= 8)
+	if(InTerminal)
+	{
+		LineHeight = 20.0f;
+		TeeSizeMod = 0.3f;
+		Spacing = 0.0f;
+		RoundRadius = 0.0f;
+		FontSize = 12.0f;
+	}
+	else if(NumPlayers <= 8)
 	{
 		LineHeight = 30.0f;
 		TeeSizeMod = 0.5f;
@@ -565,21 +653,26 @@ void CScoreboard::RenderScoreboard(CUIRect Scoreboard, int Team, int CountStart,
 		FontSize = 5.0f;
 	}
 
-	const float ScoreOffset = Scoreboard.x + MARGIN;
-	const float ScoreLength = TextRender()->TextWidth(FontSize, UseTime ? TIME_WIDTH_TEXT : "99999");
-	const float TeeOffset = ScoreOffset + ScoreLength + MARGIN;
-	const float TeeLength = 60.0f * TeeSizeMod;
+	// Narrow lists in the terminal only have the most important columns
+	const bool ShowScore = !InTerminal || Scoreboard.w >= 300.0f;
+	const bool ShowClan = !InTerminal || Scoreboard.w >= 450.0f;
+	const float TeamLength = InTerminal && State.m_HasTeams ? 30.0f : 0.0f;
+	const float ScoreOffset = Scoreboard.x + MARGIN + TeamLength;
+	const char *pScoreWidthText = !UseTime ? "99999" : (InTerminal && TrueMilliseconds ? "00:00.000" : TIME_WIDTH_TEXT);
+	const float ScoreLength = ShowScore ? TextRender()->TextWidth(FontSize, pScoreWidthText) : 0.0f;
+	const float TeeOffset = ScoreOffset + ScoreLength + (ShowScore ? MARGIN : 0.0f);
+	const float TeeLength = InTerminal ? 20.0f : 60.0f * TeeSizeMod;
 	const float NameOffset = TeeOffset + TeeLength;
 	const float CountryFlagSize = TeeSizeMod * 5.0f;
-	const float CountryLength = (LineHeight - Spacing - CountryFlagSize) * 2.0f;
-	constexpr float PingLength = 27.5f;
+	const float CountryLength = InTerminal ? (Scoreboard.w >= 400.0f ? 30.0f : 0.0f) : (LineHeight - Spacing - CountryFlagSize) * 2.0f;
+	const float PingLength = InTerminal ? (Scoreboard.w >= 250.0f ? 40.0f : 30.0f) : 27.5f;
 	const float PingOffset = Scoreboard.x + Scoreboard.w - PingLength - MARGIN;
 	const float CountryOffset = PingOffset - CountryLength;
 
-	float NameLength = (LowScoreboardWidth ? 90.0f : 150.0f) - TeeLength;
+	float NameLength = InTerminal ? (ShowClan ? 160.0f : CountryOffset - NameOffset) : (LowScoreboardWidth ? 90.0f : 150.0f) - TeeLength;
 	const float MinMiddleGap = 5.0f; // 2.5 before and after clan
 	const float AvailableMiddle = CountryOffset - NameOffset;
-	if(NameLength + MinMiddleGap > AvailableMiddle)
+	if(ShowClan && NameLength + MinMiddleGap > AvailableMiddle)
 	{
 		const float Shrinkable = AvailableMiddle - MinMiddleGap;
 		NameLength = std::max(0.0f, Shrinkable * 0.7f);
@@ -593,14 +686,16 @@ void CScoreboard::RenderScoreboard(CUIRect Scoreboard, int Team, int CountStart,
 	CUIRect Headline;
 	Scoreboard.HSplitTop(HeadlineFontsize * 2.0f, &Headline, &Scoreboard);
 	const float HeadlineY = Headline.y + Headline.h / 2.0f - HeadlineFontsize / 2.0f;
-	const ColorRGBA HeadlineColor = TextRender()->DefaultTextColor();
+	const ColorRGBA HeadlineColor = InTerminal ? ColorRGBA(0.65f, 0.7f, 0.8f) : TextRender()->DefaultTextColor();
 	m_HeadlineScore.Update(TextRender(), UseTime ? Localize("Time") : Localize("Score"), HeadlineFontsize);
 	m_HeadlineName.Update(TextRender(), Localize("Name"), HeadlineFontsize);
 	m_HeadlineClan.Update(TextRender(), Localize("Clan"), HeadlineFontsize);
 	m_HeadlinePing.Update(TextRender(), Localize("Ping"), HeadlineFontsize);
-	m_HeadlineScore.Render(TextRender(), vec2(ScoreOffset + ScoreLength - m_HeadlineScore.Width(), HeadlineY), HeadlineColor);
+	if(ShowScore)
+		m_HeadlineScore.Render(TextRender(), vec2(ScoreOffset + ScoreLength - m_HeadlineScore.Width(), HeadlineY), HeadlineColor);
 	m_HeadlineName.Render(TextRender(), vec2(NameOffset, HeadlineY), HeadlineColor);
-	m_HeadlineClan.Render(TextRender(), vec2(ClanOffset + (ClanLength - m_HeadlineClan.Width()) / 2.0f, HeadlineY), HeadlineColor);
+	if(ShowClan)
+		m_HeadlineClan.Render(TextRender(), vec2(InTerminal ? ClanOffset : ClanOffset + (ClanLength - m_HeadlineClan.Width()) / 2.0f, HeadlineY), HeadlineColor);
 	m_HeadlinePing.Render(TextRender(), vec2(PingOffset + PingLength - m_HeadlinePing.Width(), HeadlineY), HeadlineColor);
 
 	// render player entries
@@ -665,7 +760,7 @@ void CScoreboard::RenderScoreboard(CUIRect Scoreboard, int Team, int CountStart,
 			// team background
 			if(DDTeam != TEAM_FLOCK)
 			{
-				const ColorRGBA Color = GameClient()->GetDDTeamColor(DDTeam).WithAlpha(0.5f);
+				const ColorRGBA Color = GameClient()->GetDDTeamColor(DDTeam).WithAlpha(InTerminal ? 0.25f : 0.5f);
 				int TeamRectCorners = 0;
 				if(PrevDDTeam != DDTeam)
 				{
@@ -683,7 +778,15 @@ void CScoreboard::RenderScoreboard(CUIRect Scoreboard, int Team, int CountStart,
 				{
 					const float TeamFontSize = FontSize / 1.5f;
 
-					if(NumPlayers > 8)
+					if(InTerminal)
+					{
+						if(DDTeam == GameClient()->m_Teams.TeamSuper())
+							str_copy(aBuf, "S");
+						else
+							str_format(aBuf, sizeof(aBuf), "%d", DDTeam);
+						TextRender()->Text(State.m_TeamStartX + MARGIN, State.m_TeamStartY, FontSize, aBuf);
+					}
+					else if(NumPlayers > 8)
 					{
 						if(DDTeam == GameClient()->m_Teams.TeamSuper())
 							str_copy(aBuf, Localize("Super"));
@@ -731,15 +834,14 @@ void CScoreboard::RenderScoreboard(CUIRect Scoreboard, int Team, int CountStart,
 									     (Client()->DummyConnected() && GameClient()->m_aLocalIds[1] == pInfo->m_ClientId);
 					m_ScoreboardPopupContext.m_IsSpectating = false;
 
-					Ui()->DoPopupMenu(&m_ScoreboardPopupContext, Ui()->MouseX(), Ui()->MouseY(), POPUP_WIDTH,
-						m_ScoreboardPopupContext.m_IsLocal ? 58.5f : 87.5f, &m_ScoreboardPopupContext, CScoreboardPopupContext::Render);
+					OpenPlayerPopup(m_ScoreboardPopupContext.m_IsLocal ? 58.5f : 87.5f);
 				}
 
 				if(Ui()->HotItem() == &Player.m_PlayerButtonId ||
 					Ui()->HotItem() == &Player.m_TimeTooltipId ||
 					(Ui()->IsPopupOpen(&m_ScoreboardPopupContext) && m_ScoreboardPopupContext.m_ClientId == pInfo->m_ClientId))
 				{
-					Row.Draw(ColorRGBA(0.7f, 0.7f, 0.7f, 0.7f), IGraphics::CORNER_ALL, RoundRadius);
+					Row.Draw(InTerminal ? Ui()->HotRowColor() : ColorRGBA(0.7f, 0.7f, 0.7f, 0.7f), IGraphics::CORNER_ALL, RoundRadius);
 				}
 			}
 
@@ -765,7 +867,11 @@ void CScoreboard::RenderScoreboard(CUIRect Scoreboard, int Team, int CountStart,
 			};
 			constexpr int SecondsPerHour = 60 * 60;
 
-			if(Race7)
+			if(!ShowScore)
+			{
+				// there is not enough space
+			}
+			else if(Race7)
 			{
 				Ui()->RenderTime(ScorePosition, FontSize, pInfo->m_Score / 1000, pInfo->m_Score == protocol7::FinishTime::NOT_FINISHED, pInfo->m_Score % 1000, true,
 					Player.m_Score, Player.m_ScoreMillis, TextColor);
@@ -826,7 +932,7 @@ void CScoreboard::RenderScoreboard(CUIRect Scoreboard, int Team, int CountStart,
 			{
 				CTeeRenderInfo TeeInfo = ClientData.m_RenderInfo;
 				TeeInfo.m_Size *= TeeSizeMod;
-				RenderTools()->RenderIdleTeeAtCenter(&TeeInfo, vec2(TeeOffset + TeeLength / 2, Row.y + Row.h / 2.0f));
+				RenderTools()->RenderIdleTeeAtCenter(&TeeInfo, vec2(TeeOffset + (InTerminal ? 5.0f : TeeLength / 2), Row.y + Row.h / 2.0f));
 
 				if(m_MouseUnlocked)
 				{
@@ -860,12 +966,13 @@ void CScoreboard::RenderScoreboard(CUIRect Scoreboard, int Team, int CountStart,
 				// ready / watching
 				if(Client()->IsSixup() && Client()->m_TranslationContext.m_aClients[pInfo->m_ClientId].m_PlayerFlags7 & protocol7::PLAYERFLAG_READY)
 				{
-					Player.m_ReadyMark.Update(TextRender(), "✓", FontSize);
+					Player.m_ReadyMark.Update(TextRender(), Ui()->InTerminal() ? " ✓" : "✓", FontSize);
 					Player.m_ReadyMark.Render(TextRender(), vec2(NameOffset + Player.m_Name.Width(), TextY), ColorRGBA(0.1f, 1.0f, 0.1f, TextColor.a));
 				}
 			}
 
 			// clan
+			if(ShowClan)
 			{
 				ColorRGBA ClanColor = TextColor;
 				if(GameClient()->m_aLocalIds[g_Config.m_ClDummy] >= 0 && str_comp(ClientData.m_aClan, GameClient()->m_aClients[GameClient()->m_aLocalIds[g_Config.m_ClDummy]].m_aClan) == 0)
@@ -873,12 +980,15 @@ void CScoreboard::RenderScoreboard(CUIRect Scoreboard, int Team, int CountStart,
 					ClanColor = color_cast<ColorRGBA>(ColorHSLA(g_Config.m_ClSameClanColor));
 				}
 				Player.m_Clan.Update(TextRender(), ClientData.m_aClan, FontSize, ClanLength, TEXTFLAG_RENDER | TEXTFLAG_ELLIPSIS_AT_END);
-				Player.m_Clan.Render(TextRender(), vec2(ClanOffset + (ClanLength - std::min(Player.m_Clan.Width(), ClanLength)) / 2.0f, TextY), ClanColor);
+				Player.m_Clan.Render(TextRender(), vec2(InTerminal ? ClanOffset : ClanOffset + (ClanLength - std::min(Player.m_Clan.Width(), ClanLength)) / 2.0f, TextY), ClanColor);
 			}
 
 			// country flag
-			GameClient()->m_CountryFlags.Render(ClientData.m_Country, ColorRGBA(1.0f, 1.0f, 1.0f, 0.5f),
-				CountryOffset, Row.y + (Spacing + CountryFlagSize) / 2.0f, CountryLength, Row.h - Spacing - CountryFlagSize);
+			if(CountryLength > 0.0f)
+			{
+				GameClient()->m_CountryFlags.Render(ClientData.m_Country, ColorRGBA(1.0f, 1.0f, 1.0f, 0.5f),
+					CountryOffset, Row.y + (Spacing + CountryFlagSize) / 2.0f, CountryLength, Row.h - Spacing - CountryFlagSize);
+			}
 
 			// ping
 			ColorRGBA PingColor = g_Config.m_ClEnablePingColor ? CRenderTools::GetPingTextColor(pInfo->m_Latency) : TextRender()->DefaultTextColor();
@@ -958,7 +1068,7 @@ void CScoreboard::RenderMouseHint(CUIRect MouseHint)
 	Ui()->DoLabel(&Chip, pChipText, FontSize, TEXTALIGN_MC);
 }
 
-void CScoreboard::RenderRecordingNotification(float x)
+void CScoreboard::RenderRecordingNotification(float x, float y)
 {
 	char aBuf[512] = "";
 
@@ -982,11 +1092,22 @@ void CScoreboard::RenderRecordingNotification(float x)
 	if(aBuf[0] == '\0')
 		return;
 
+	if(Ui()->InTerminal())
+	{
+		aBuf[str_length(aBuf) - str_length("  ")] = '\0';
+		const std::string Info = std::string("\u00A0● ") + aBuf + "\u00A0";
+		const CUIRect Rect = {x, y, TextRender()->TextWidth(16.0f, Info.c_str()), 20.0f};
+		SLabelProperties Props;
+		Props.m_vColorSplits.emplace_back(str_length("\u00A0"), str_length("●"), ColorRGBA(1.0f, 0.3f, 0.3f));
+		Ui()->DoLabel(&Rect, Info.c_str(), 16.0f, TEXTALIGN_ML, Props);
+		return;
+	}
+
 	constexpr float FontSize = 10.0f;
 	constexpr float CircleSize = 10.0f;
 	constexpr float Gap = 5.0f;
 
-	CUIRect Rect = {x, 0.0f, TextRender()->TextWidth(FontSize, aBuf) + 30.0f, 25.0f};
+	CUIRect Rect = {x, y, TextRender()->TextWidth(FontSize, aBuf) + 30.0f, 25.0f};
 	Rect.Draw(ColorRGBA(0.0f, 0.0f, 0.0f, 0.4f), IGraphics::CORNER_B, ROUNDING);
 	Rect.VSplitLeft(CircleSize, nullptr, &Rect);
 	Rect.VSplitRight(Gap, &Rect, nullptr);
@@ -998,6 +1119,19 @@ void CScoreboard::RenderRecordingNotification(float x)
 
 	Rect.VSplitLeft(Gap, nullptr, &Rect);
 	Ui()->DoLabel(&Rect, aBuf, FontSize, TEXTALIGN_ML);
+}
+
+void CScoreboard::RenderPopups()
+{
+	if(!GameClient()->m_Menus.IsActive() && !GameClient()->m_Chat.IsActive())
+	{
+		Ui()->RenderPopupMenus();
+
+		if(m_MouseUnlocked && !Input()->MouseIsAbsolute())
+			RenderTools()->RenderCursor(Ui()->MousePos(), 24.0f);
+
+		Ui()->FinishCheck();
+	}
 }
 
 void CScoreboard::OnRender()
@@ -1037,6 +1171,13 @@ void CScoreboard::OnRender()
 	const auto &aTeamSize = GameClient()->m_Snap.m_aTeamSize;
 	const int NumPlayers = Teams ? std::max(aTeamSize[TEAM_RED], aTeamSize[TEAM_BLUE]) : aTeamSize[TEAM_RED];
 
+	if(Ui()->InTerminal())
+	{
+		RenderTerminal(NumPlayers);
+		RenderPopups();
+		return;
+	}
+
 	const float ScoreboardWidth = !Teams && NumPlayers <= 16 ? ScoreboardSmallWidth : 750.0f;
 
 	CUIRect Scoreboard = {(Screen.w - ScoreboardWidth) / 2.0f, 75.0f, ScoreboardWidth, 355.0f + TitleHeight};
@@ -1047,45 +1188,11 @@ void CScoreboard::OnRender()
 		const char *pRedTeamName = GetTeamName(TEAM_RED);
 		const char *pBlueTeamName = GetTeamName(TEAM_BLUE);
 
-		// Game over title
-		const CNetObj_GameData *pGameDataObj = GameClient()->m_Snap.m_pGameDataObj;
-		if((pGameInfoObj->m_GameStateFlags & GAMESTATEFLAG_GAMEOVER) && pGameDataObj)
+		if(pGameInfoObj->m_GameStateFlags & GAMESTATEFLAG_GAMEOVER)
 		{
-			char aTitle[256];
-			if(pGameDataObj->m_TeamscoreRed > pGameDataObj->m_TeamscoreBlue)
-			{
-				TextRender()->TextColor(TEAM_RED_TITLE_COLOR);
-				if(pRedTeamName == nullptr)
-				{
-					str_copy(aTitle, Localize("Red team wins!"));
-				}
-				else
-				{
-					str_format(aTitle, sizeof(aTitle), Localize("%s wins!"), pRedTeamName);
-				}
-			}
-			else if(pGameDataObj->m_TeamscoreBlue > pGameDataObj->m_TeamscoreRed)
-			{
-				TextRender()->TextColor(TEAM_BLUE_TITLE_COLOR);
-				if(pBlueTeamName == nullptr)
-				{
-					str_copy(aTitle, Localize("Blue team wins!"));
-				}
-				else
-				{
-					str_format(aTitle, sizeof(aTitle), Localize("%s wins!"), pBlueTeamName);
-				}
-			}
-			else
-			{
-				TextRender()->TextColor(ColorRGBA(0.91f, 0.78f, 0.33f, 1.0f));
-				str_copy(aTitle, Localize("Draw!"));
-			}
-
 			const float TitleFontSize = 36.0f;
 			CUIRect GameOverTitle = {Scoreboard.x, Scoreboard.y - TitleFontSize - 6.0f, Scoreboard.w, TitleFontSize};
-			Ui()->DoLabel(&GameOverTitle, aTitle, TitleFontSize, TEXTALIGN_MC);
-			TextRender()->TextColor(TextRender()->DefaultTextColor());
+			RenderGameOverTitle(GameOverTitle, TitleFontSize);
 		}
 
 		CUIRect RedScoreboard, BlueScoreboard, RedTitle, BlueTitle;
@@ -1190,17 +1297,8 @@ void CScoreboard::OnRender()
 		RenderMouseHint(MouseHint);
 	}
 
-	RenderRecordingNotification((Screen.w / 7) * 4 + 10);
-
-	if(!GameClient()->m_Menus.IsActive() && !GameClient()->m_Chat.IsActive())
-	{
-		Ui()->RenderPopupMenus();
-
-		if(m_MouseUnlocked)
-			RenderTools()->RenderCursor(Ui()->MousePos(), 24.0f);
-
-		Ui()->FinishCheck();
-	}
+	RenderRecordingNotification((Screen.w / 7) * 4 + 10, 0.0f);
+	RenderPopups();
 }
 
 bool CScoreboard::IsActive() const
@@ -1259,6 +1357,49 @@ const char *CScoreboard::GetTeamName(int Team) const
 		return nullptr;
 }
 
+bool CScoreboard::CScoreboardPopupContext::IsSpectated() const
+{
+	const auto &SpecInfo = m_pScoreboard->GameClient()->m_Snap.m_SpecInfo;
+	return SpecInfo.m_Active && SpecInfo.m_SpectatorId == m_ClientId;
+}
+
+void CScoreboard::CScoreboardPopupContext::ToggleFriend() const
+{
+	const CGameClient::CClientData &Client = m_pScoreboard->GameClient()->m_aClients[m_ClientId];
+	if(Client.m_Friend)
+	{
+		m_pScoreboard->GameClient()->Friends()->RemoveFriend(Client.m_aName, Client.m_aClan);
+	}
+	else
+	{
+		m_pScoreboard->GameClient()->Friends()->AddFriend(Client.m_aName, Client.m_aClan);
+	}
+}
+
+void CScoreboard::CScoreboardPopupContext::ToggleSpectate() const
+{
+	if(IsSpectated())
+	{
+		m_pScoreboard->GameClient()->m_Spectator.Spectate(SPEC_FREEVIEW);
+		m_pScoreboard->Console()->ExecuteLine("say /spec", IConsole::CLIENT_ID_UNSPECIFIED);
+	}
+	else if(m_pScoreboard->GameClient()->m_Snap.m_SpecInfo.m_Active)
+	{
+		m_pScoreboard->GameClient()->m_Spectator.Spectate(m_ClientId);
+	}
+	else
+	{
+		// escape the name
+		char aEscapedCommand[2 * MAX_NAME_LENGTH + 32];
+		str_copy(aEscapedCommand, "say /spec \"");
+		char *pDst = aEscapedCommand + str_length(aEscapedCommand);
+		str_escape(&pDst, m_pScoreboard->GameClient()->m_aClients[m_ClientId].m_aName, aEscapedCommand + sizeof(aEscapedCommand));
+		str_append(aEscapedCommand, "\"");
+
+		m_pScoreboard->Console()->ExecuteLine(aEscapedCommand, IConsole::CLIENT_ID_UNSPECIFIED);
+	}
+}
+
 CUi::EPopupMenuFunctionResult CScoreboard::CScoreboardPopupContext::Render(void *pContext, CUIRect View, bool Active)
 {
 	CScoreboardPopupContext *pPopupContext = static_cast<CScoreboardPopupContext *>(pContext);
@@ -1269,6 +1410,9 @@ CUi::EPopupMenuFunctionResult CScoreboard::CScoreboardPopupContext::Render(void 
 
 	if(!Client.m_Active)
 		return CUi::POPUP_CLOSE_CURRENT;
+
+	if(pUi->InTerminal())
+		return pPopupContext->RenderTerminal(View);
 
 	constexpr float Margin = 5.0f;
 	constexpr float ItemSpacing = 2.0f;
@@ -1299,14 +1443,7 @@ CUi::EPopupMenuFunctionResult CScoreboard::CScoreboardPopupContext::Render(void 
 		const char *pFriendActionIcon = pUi->HotItem() == &pPopupContext->m_FriendAction && Client.m_Friend ? FontIcon::HEART_CRACK : FontIcon::HEART;
 		if(pUi->DoButton_FontIcon(&pPopupContext->m_FriendAction, pFriendActionIcon, Client.m_Friend, &Action, BUTTONFLAG_LEFT, ActionCorners, true, FriendActionColor))
 		{
-			if(Client.m_Friend)
-			{
-				pScoreboard->GameClient()->Friends()->RemoveFriend(Client.m_aName, Client.m_aClan);
-			}
-			else
-			{
-				pScoreboard->GameClient()->Friends()->AddFriend(Client.m_aName, Client.m_aClan);
-			}
+			pPopupContext->ToggleFriend();
 		}
 
 		pScoreboard->Ui()->DoToolTip(&pPopupContext->m_FriendAction, &Action, Client.m_Friend ? Localize("Remove friend") : Localize("Add friend"));
@@ -1334,35 +1471,13 @@ CUi::EPopupMenuFunctionResult CScoreboard::CScoreboardPopupContext::Render(void 
 	View.HSplitTop(ItemSpacing * 2, nullptr, &View);
 	View.HSplitTop(ButtonSize, &Container, &View);
 
-	bool IsSpectating = pScoreboard->GameClient()->m_Snap.m_SpecInfo.m_Active && pScoreboard->GameClient()->m_Snap.m_SpecInfo.m_SpectatorId == pPopupContext->m_ClientId;
+	bool IsSpectating = pPopupContext->IsSpectated();
 	ColorRGBA SpectateButtonColor = ColorRGBA(1.0f, 1.0f, 1.0f, (IsSpectating ? 0.25f : 0.5f) * pUi->ButtonColorMul(&pPopupContext->m_SpectateButton));
 	if(!pPopupContext->m_IsSpectating)
 	{
 		if(pUi->DoButton_PopupMenu(&pPopupContext->m_SpectateButton, Localize("Spectate"), &Container, FontSize, TEXTALIGN_MC, 0.0f, false, true, SpectateButtonColor))
 		{
-			if(IsSpectating)
-			{
-				pScoreboard->GameClient()->m_Spectator.Spectate(SPEC_FREEVIEW);
-				pScoreboard->Console()->ExecuteLine("say /spec", IConsole::CLIENT_ID_UNSPECIFIED);
-			}
-			else
-			{
-				if(pScoreboard->GameClient()->m_Snap.m_SpecInfo.m_Active)
-				{
-					pScoreboard->GameClient()->m_Spectator.Spectate(pPopupContext->m_ClientId);
-				}
-				else
-				{
-					// escape the name
-					char aEscapedCommand[2 * MAX_NAME_LENGTH + 32];
-					str_copy(aEscapedCommand, "say /spec \"");
-					char *pDst = aEscapedCommand + str_length(aEscapedCommand);
-					str_escape(&pDst, Client.m_aName, aEscapedCommand + sizeof(aEscapedCommand));
-					str_append(aEscapedCommand, "\"");
-
-					pScoreboard->Console()->ExecuteLine(aEscapedCommand, IConsole::CLIENT_ID_UNSPECIFIED);
-				}
-			}
+			pPopupContext->ToggleSpectate();
 		}
 	}
 

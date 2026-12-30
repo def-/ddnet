@@ -53,9 +53,13 @@ public:
 
 	int SnapInput(int *pData);
 	void ClampMousePos();
+	vec2 PointerMousePos() const;
 	void ResetInput(int Dummy);
 
 private:
+	float m_LastPointerScrollTime = 0.0f;
+	vec2 PointerScrollMovement();
+
 	static void ConKeyInputState(IConsole::IResult *pResult, void *pUserData);
 	static void ConKeyInputCounter(IConsole::IResult *pResult, void *pUserData);
 	static void ConKeyInputSet(IConsole::IResult *pResult, void *pUserData);

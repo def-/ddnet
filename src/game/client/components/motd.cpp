@@ -16,6 +16,7 @@
 
 #include <game/client/components/important_alert.h>
 #include <game/client/gameclient.h>
+#include <game/localization.h>
 
 #include <algorithm>
 #include <chrono>
@@ -63,6 +64,13 @@ void CMotd::OnRender()
 	if(GameClient()->m_ImportantAlert.IsActive())
 	{
 		Clear();
+		return;
+	}
+
+	if(Ui()->InTerminal())
+	{
+		Ui()->MapScreen();
+		Ui()->DrawTerminalMessage(Localize("MOTD"), ServerMotd(), Ui()->AccentColor(), {{"Esc", Localize("Close")}});
 		return;
 	}
 

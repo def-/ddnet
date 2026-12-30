@@ -432,6 +432,69 @@ void CInfoMessages::RenderFinishMsg(const CInfoMsg &InfoMsg, float x, float y)
 	RenderTools()->RenderIdleTeeAtCenter(&InfoMsg.m_apVictimManagedTeeRenderInfos[0]->TeeRenderInfo(), vec2(x, y + ROW_HEIGHT / 2.0f), Emote, vec2(-1, 0));
 }
 
+void CInfoMessages::RenderTerminalMsg(const CInfoMsg &InfoMsg, float y)
+{
+	// Everything is added from right to left
+	float x = Ui()->Screen()->w;
+	const auto &&AddRect = [&](float Width) {
+		x -= Width;
+		const CUIRect Rect = {x, y, Width, 20.0f};
+		Rect.Draw(CUi::TERMINAL_HUD_COLOR, IGraphics::CORNER_NONE, 0.0f);
+		return Rect;
+	};
+	const auto &&AddText = [&](const char *pText, ColorRGBA Color) {
+		if(pText[0] == '\0')
+			return;
+		const CUIRect Rect = AddRect(TextRender()->TextWidth(16.0f, pText) + 10.0f);
+		SLabelProperties Props;
+		Props.SetColor(Color);
+		Ui()->DoLabel(&Rect, pText, 16.0f, TEXTALIGN_ML, Props);
+	};
+	const auto &&AddTee = [&](const std::shared_ptr<CManagedTeeRenderInfo> &pTee) {
+		CTeeRenderInfo TeeInfo = pTee->TeeRenderInfo();
+		TeeInfo.m_Size = 20.0f;
+		CUIRect Rect = AddRect(20.0f);
+		Rect.VSplitLeft(10.0f, &Rect, nullptr);
+		RenderTools()->RenderIdleTeeAtCenter(&TeeInfo, Rect.Center());
+	};
+	const auto &&AddFlag = [&](int ClientId) {
+		AddText("⚑", ClientId == InfoMsg.m_FlagCarrierBlue ? ColorRGBA(0.45f, 0.65f, 1.0f) : ColorRGBA(1.0f, 0.4f, 0.4f));
+	};
+	const auto &&NameColor = [&](int ClientId) {
+		if(InfoMsg.m_VictimDDTeam)
+			return GameClient()->GetDDTeamColor(InfoMsg.m_VictimDDTeam, 0.75f);
+		return color_cast<ColorRGBA>(ColorHSLA(ClientId == GameClient()->m_Snap.m_LocalClientId ? g_Config.m_ClKillMessageHighlightColor : g_Config.m_ClKillMessageNormalColor));
+	};
+
+	AddRect(10.0f);
+	const bool IsFinish = InfoMsg.m_Type == EType::TYPE_FINISH;
+	if(IsFinish)
+	{
+		AddText(InfoMsg.m_aDiffText, InfoMsg.m_Diff > 0 ? ColorRGBA(1.0f, 0.5f, 0.5f) : ColorRGBA(0.5f, 1.0f, 0.5f));
+		AddText(InfoMsg.m_aTimeText, InfoMsg.m_RecordPersonal ? ColorRGBA(0.5f, 1.0f, 0.5f) : TextRender()->DefaultTextColor());
+		AddText("⚑", ColorRGBA(1.0f, 1.0f, 1.0f, 0.7f));
+	}
+	AddText(InfoMsg.m_aVictimName, NameColor(InfoMsg.m_aVictimIds[0]));
+	for(int i = InfoMsg.m_TeamSize - 1; i >= 0; i--)
+		AddTee(InfoMsg.m_apVictimManagedTeeRenderInfos[i]);
+	if(!IsFinish)
+	{
+		const bool HasFlags = GameClient()->m_Snap.m_pGameInfoObj && (GameClient()->m_Snap.m_pGameInfoObj->m_GameFlags & GAMEFLAG_FLAGS) != 0;
+		if(HasFlags && (InfoMsg.m_ModeSpecial & 1) != 0)
+			AddFlag(InfoMsg.m_aVictimIds[0]);
+		AddText(InfoMsg.m_Weapon >= 0 ? CGameClient::WeaponName(InfoMsg.m_Weapon) : "†", ColorRGBA(1.0f, 0.75f, 0.45f));
+		if(InfoMsg.m_aVictimIds[0] != InfoMsg.m_KillerId)
+		{
+			if(HasFlags && (InfoMsg.m_ModeSpecial & 2) != 0)
+				AddFlag(InfoMsg.m_KillerId);
+			AddText(InfoMsg.m_aKillerName, NameColor(InfoMsg.m_KillerId));
+			if(InfoMsg.m_pKillerManagedTeeRenderInfo != nullptr)
+				AddTee(InfoMsg.m_pKillerManagedTeeRenderInfo);
+		}
+	}
+	AddRect(10.0f);
+}
+
 void CInfoMessages::OnRender()
 {
 	if(Client()->State() != IClient::STATE_ONLINE && Client()->State() != IClient::STATE_DEMOPLAYBACK)
@@ -451,7 +514,12 @@ void CInfoMessages::OnRender()
 	const float StartX = Width - 10.0f;
 	const float StartY = 30.0f + (Showfps ? 100.0f : 0.0f) + (g_Config.m_ClShowpred && Client()->State() != IClient::STATE_DEMOPLAYBACK ? 100.0f : 0.0f);
 
-	float y = StartY;
+	const bool InTerminal = Ui()->InTerminal();
+	if(InTerminal)
+		Ui()->MapScreen();
+	// The first row of the terminal belongs to the HUD, broadcasts and notices are in the rows below
+	const float TerminalStartY = Ui()->Screen()->w < 1200.0f ? 80.0f : 20.0f;
+	float y = InTerminal ? TerminalStartY : StartY;
 	for(int i = 1; i <= MAX_INFOMSGS; i++)
 	{
 		CInfoMsg &InfoMsg = m_aInfoMsgs[(m_InfoMsgCurrent + i) % MAX_INFOMSGS];
@@ -462,6 +530,16 @@ void CInfoMessages::OnRender()
 		if(Client()->GameTick(g_Config.m_ClDummy) > InfoMsg.m_Tick + Client()->GameTickSpeed() * 10)
 		{
 			ResetMessage(InfoMsg);
+			continue;
+		}
+
+		if(InTerminal)
+		{
+			if(InfoMsg.m_Type == EType::TYPE_KILL ? g_Config.m_ClShowKillMessages : g_Config.m_ClShowFinishMessages)
+			{
+				RenderTerminalMsg(InfoMsg, y);
+				y += 20.0f;
+			}
 			continue;
 		}
 

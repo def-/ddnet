@@ -17,19 +17,26 @@ class CScoreboard : public CComponent
 		float m_TeamStartX;
 		float m_TeamStartY;
 		int m_CurrentDDTeamSize;
+		bool m_HasTeams = false; // only used in the terminal
 
 		CScoreboardRenderState() :
 			m_TeamStartX(0), m_TeamStartY(0), m_CurrentDDTeamSize(0) {}
 	};
 
+	bool UseTime() const;
+	void FormatTitleScore(int Team, char *pScore, int ScoreSize) const;
 	void RenderTitleScore(CUIRect ScoreLabel, int Team, float TitleFontSize);
 	void RenderTitle(CUIRect TitleLabel, int Team, const char *pTitle, float TitleFontSize);
 	void RenderTitleBar(CUIRect TitleBar, int Team, const char *pTitle);
+	void RenderGameOverTitle(CUIRect Rect, float FontSize);
 	void RenderGoals(CUIRect Goals);
+	void OpenPlayerPopup(float Height);
 	void RenderSpectators(CUIRect Spectators);
 	void RenderMouseHint(CUIRect MouseHint);
 	void RenderScoreboard(CUIRect Scoreboard, int Team, int CountStart, int CountEnd, CScoreboardRenderState &State, int NumPlayersForSize = -1);
-	void RenderRecordingNotification(float x);
+	void RenderRecordingNotification(float x, float y);
+	void RenderPopups();
+	void RenderTerminal(int NumPlayers);
 
 	static void ConKeyScoreboard(IConsole::IResult *pResult, void *pUserData);
 	static void ConToggleScoreboardCursor(IConsole::IResult *pResult, void *pUserData);
@@ -60,6 +67,10 @@ class CScoreboard : public CComponent
 		bool m_IsLocal;
 		bool m_IsSpectating;
 
+		bool IsSpectated() const;
+		void ToggleFriend() const;
+		void ToggleSpectate() const;
+		CUi::EPopupMenuFunctionResult RenderTerminal(CUIRect View);
 		static CUi::EPopupMenuFunctionResult Render(void *pContext, CUIRect View, bool Active);
 	} m_ScoreboardPopupContext;
 

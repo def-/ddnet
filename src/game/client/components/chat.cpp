@@ -940,12 +940,21 @@ void CChat::AddLine(int ClientId, int Team, const char *pLine)
 	}
 }
 
+float CChat::HeightLimit(bool IsScoreBoardOpen) const
+{
+	const float Height = Ui()->HudHeight();
+	if(m_PrevShowChat && !IsScoreBoardOpen)
+		return Height / 6.0f;
+	// There must be space for some lines if the screen is small
+	return std::min(Height * (IsScoreBoardOpen ? 0.6f : 2.0f / 3.0f), Height - 60.0f);
+}
+
 void CChat::OnPrepareLines(float y)
 {
 	float x = 5.0f;
 	float FontSize = this->FontSize();
 
-	const bool IsScoreBoardOpen = GameClient()->m_Scoreboard.IsActive() && (Graphics()->ScreenAspect() > 1.7f); // only assume scoreboard when screen ratio is widescreen(something around 16:9)
+	const bool IsScoreBoardOpen = GameClient()->m_Scoreboard.IsActive() && !Ui()->InTerminal() && (Graphics()->ScreenAspect() > 1.7f); // only assume scoreboard when screen ratio is widescreen(something around 16:9)
 	const bool ShowLargeArea = m_Show || (m_Mode != MODE_NONE && g_Config.m_ClShowChat == 1) || g_Config.m_ClShowChat == 2;
 	const bool ForceRecreate = IsScoreBoardOpen != m_PrevScoreBoardShowed || ShowLargeArea != m_PrevShowChat;
 	m_PrevScoreBoardShowed = IsScoreBoardOpen;
@@ -955,6 +964,14 @@ void CChat::OnPrepareLines(float y)
 	float RealMsgPaddingX = MessagePaddingX();
 	float RealMsgPaddingY = MessagePaddingY();
 	float RealMsgPaddingTee = TeeSize + MESSAGE_TEE_PADDING_RIGHT;
+	if(Ui()->InTerminal())
+	{
+		x = TextRender()->CharacterSize().x;
+		FontSize = TextRender()->CharacterSize().y * 0.8f;
+		RealMsgPaddingX = 2.0f * x;
+		RealMsgPaddingY = 0.0f;
+		RealMsgPaddingTee = 2.0f * x;
+	}
 
 	if(g_Config.m_ClChatOld)
 	{
@@ -965,8 +982,10 @@ void CChat::OnPrepareLines(float y)
 
 	int64_t Now = time();
 	float LineWidth = (IsScoreBoardOpen ? std::max(85.0f, FontSize * 85.0f / 6.0f) : g_Config.m_ClChatWidth) - (RealMsgPaddingX * 1.5f) - RealMsgPaddingTee;
+	if(Ui()->InTerminal() && (g_Config.m_ClShowhudPlayerPosition || g_Config.m_ClShowhudPlayerSpeed || g_Config.m_ClShowhudPlayerAngle))
+		LineWidth = std::min(LineWidth, Ui()->HudHeight() * Graphics()->ScreenAspect() - 36.0f * x); // space for the movement information
 
-	float HeightLimit = IsScoreBoardOpen ? 180.0f : (m_PrevShowChat ? 50.0f : 200.0f);
+	float HeightLimit = this->HeightLimit(IsScoreBoardOpen);
 	float Begin = x;
 	float TextBegin = Begin + RealMsgPaddingX / 2.0f;
 	int OffsetType = IsScoreBoardOpen ? 1 : 0;
@@ -1160,7 +1179,7 @@ void CChat::OnPrepareLines(float y)
 				FullWidth += std::max(LineCursor.m_LongestLineWidth, AppendCursor.m_LongestLineWidth);
 			}
 			Graphics()->SetColor(1, 1, 1, 1);
-			Line.m_QuadContainerIndex = Graphics()->CreateRectQuadContainer(Begin, y, FullWidth, Line.m_aYOffset[OffsetType], MessageRounding(), IGraphics::CORNER_ALL);
+			Line.m_QuadContainerIndex = Graphics()->CreateRectQuadContainer(Begin, y, FullWidth, Line.m_aYOffset[OffsetType], MessageRounding(), Ui()->InTerminal() ? IGraphics::CORNER_NONE : IGraphics::CORNER_ALL);
 		}
 
 		TextRender()->SetRenderFlags(CurRenderFlags);
@@ -1169,6 +1188,16 @@ void CChat::OnPrepareLines(float y)
 	}
 
 	TextRender()->TextColor(TextRender()->DefaultTextColor());
+}
+
+void CChat::RenderTerminalInputBackground(vec2 Position, float Width) const
+{
+	const vec2 CharacterSize = TextRender()->CharacterSize();
+	const char *pMode = m_Mode == MODE_ALL ? Localize("All") : (m_Mode == MODE_TEAM ? Localize("Team") : Localize("Chat"));
+	const float TextWidth = Width - TextRender()->TextWidth(CharacterSize.y, pMode) - 2.0f * CharacterSize.x;
+	const float TextHeight = TextRender()->TextBoundingBox(CharacterSize.y, m_Input.GetString(), -1, TextWidth).m_H;
+	const float Height = std::clamp(TextHeight, CharacterSize.y, 2.0f * CharacterSize.y);
+	Graphics()->DrawRect(Position.x, Position.y, Width + CharacterSize.x, Height, Ui()->TerminalInputColor(true, false), IGraphics::CORNER_NONE, 0.0f);
 }
 
 void CChat::OnRender()
@@ -1191,21 +1220,30 @@ void CChat::OnRender()
 		--m_PendingChatCounter;
 	}
 
-	const float Height = 300.0f;
+	if(GameClient()->m_Menus.HidesHud() || (Ui()->InTerminal() && (GameClient()->m_Emoticon.IsActive() || GameClient()->m_Spectator.IsActive())))
+		return;
+
+	const float Height = Ui()->HudHeight();
 	const float Width = Height * Graphics()->ScreenAspect();
 	Graphics()->MapScreenToSize(Width, Height);
 
-	float x = 5.0f;
-	float y = 300.0f - 20.0f * FontSize() / 6.0f;
-	float ScaledFontSize = FontSize() * (8.0f / 6.0f);
+	const bool InTerminal = Ui()->InTerminal();
+	const vec2 CharacterSize = TextRender()->CharacterSize();
+	float x = InTerminal ? CharacterSize.x : 5.0f;
+	float y = InTerminal ? Height - 3.0f * CharacterSize.y : 300.0f - 20.0f * FontSize() / 6.0f;
+	float ScaledFontSize = InTerminal ? CharacterSize.y * 0.8f : FontSize() * (8.0f / 6.0f);
 	if(m_Mode != MODE_NONE)
 	{
 		// render chat input
 		CTextCursor InputCursor;
 		InputCursor.SetPosition(vec2(x, y));
 		InputCursor.m_FontSize = ScaledFontSize;
-		InputCursor.m_LineWidth = Width - 190.0f;
+		InputCursor.m_LineWidth = Width - (InTerminal ? 100.0f : 190.0f);
+		if(InTerminal)
+			RenderTerminalInputBackground(vec2(x, y), InputCursor.m_LineWidth);
 
+		if(InTerminal)
+			InputCursor.m_X += CharacterSize.x;
 		if(m_Mode == MODE_ALL)
 			TextRender()->TextEx(&InputCursor, Localize("All"));
 		else if(m_Mode == MODE_TEAM)
@@ -1270,18 +1308,26 @@ void CChat::OnRender()
 #endif
 		return;
 
-	y -= ScaledFontSize;
+	y -= InTerminal ? CharacterSize.y : ScaledFontSize;
 
 	OnPrepareLines(y);
 
-	bool IsScoreBoardOpen = GameClient()->m_Scoreboard.IsActive() && (Graphics()->ScreenAspect() > 1.7f); // only assume scoreboard when screen ratio is widescreen(something around 16:9)
+	bool IsScoreBoardOpen = GameClient()->m_Scoreboard.IsActive() && !Ui()->InTerminal() && (Graphics()->ScreenAspect() > 1.7f); // only assume scoreboard when screen ratio is widescreen(something around 16:9)
 
 	int64_t Now = time();
-	float HeightLimit = IsScoreBoardOpen ? 180.0f : (m_PrevShowChat ? 50.0f : 200.0f);
+	float HeightLimit = this->HeightLimit(IsScoreBoardOpen);
 	int OffsetType = IsScoreBoardOpen ? 1 : 0;
 
 	float RealMsgPaddingX = MessagePaddingX();
 	float RealMsgPaddingY = MessagePaddingY();
+	ColorRGBA BackgroundColor = color_cast<ColorRGBA>(ColorHSLA(g_Config.m_ClChatBackgroundColor, true));
+	if(InTerminal)
+	{
+		RealMsgPaddingX = 2.0f * CharacterSize.x;
+		RealMsgPaddingY = 0.0f;
+		if(BackgroundColor.a > 0.0f)
+			BackgroundColor.a = std::max(BackgroundColor.a, 0.5f);
+	}
 
 	if(g_Config.m_ClChatOld)
 	{
@@ -1311,7 +1357,7 @@ void CChat::OnRender()
 			Graphics()->TextureClear();
 			if(Line.m_QuadContainerIndex != -1)
 			{
-				Graphics()->SetColor(color_cast<ColorRGBA>(ColorHSLA(g_Config.m_ClChatBackgroundColor, true)).WithMultipliedAlpha(Blend));
+				Graphics()->SetColor(BackgroundColor.WithMultipliedAlpha(Blend));
 				Graphics()->RenderQuadContainerEx(Line.m_QuadContainerIndex, 0, -1, 0, ((y + RealMsgPaddingY / 2.0f) - Line.m_TextYOffset));
 			}
 		}
@@ -1322,13 +1368,14 @@ void CChat::OnRender()
 			{
 				CTeeRenderInfo &TeeRenderInfo = Line.m_pManagedTeeRenderInfo->TeeRenderInfo();
 				const int TeeSize = MessageTeeSize();
-				TeeRenderInfo.m_Size = TeeSize;
+				TeeRenderInfo.m_Size = InTerminal ? CharacterSize.y : TeeSize;
 
 				float RowHeight = FontSize() + RealMsgPaddingY;
 				float OffsetTeeY = TeeSize / 2.0f;
 				float FullHeightMinusTee = RowHeight - TeeSize;
 
-				RenderTools()->RenderIdleTeeAtCenter(&TeeRenderInfo, vec2(x + (RealMsgPaddingX + TeeSize) / 2.0f, y + OffsetTeeY + FullHeightMinusTee / 2.0f), EMOTE_NORMAL, vec2(1, 0.1f), Blend);
+				const vec2 TeeOffset = InTerminal ? vec2(1.5f, 0.5f) * CharacterSize : vec2((RealMsgPaddingX + TeeSize) / 2.0f, OffsetTeeY + FullHeightMinusTee / 2.0f);
+				RenderTools()->RenderIdleTeeAtCenter(&TeeRenderInfo, vec2(x, y) + TeeOffset, EMOTE_NORMAL, vec2(1, 0.1f), Blend);
 			}
 
 			const ColorRGBA TextColor = TextRender()->DefaultTextColor().WithMultipliedAlpha(Blend);

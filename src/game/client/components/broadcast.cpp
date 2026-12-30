@@ -55,6 +55,13 @@ void CBroadcast::RenderServerBroadcast()
 		return;
 	}
 
+	const float Alpha = SecondsRemaining >= 1.0f ? 1.0f : SecondsRemaining;
+	if(Ui()->InTerminal())
+	{
+		RenderTerminal(Alpha);
+		return;
+	}
+
 	const float Height = 300.0f;
 	const float Width = Height * Graphics()->ScreenAspect();
 	Graphics()->MapScreenToSize(Width, Height);
@@ -72,13 +79,32 @@ void CBroadcast::RenderServerBroadcast()
 	}
 	if(m_TextContainerIndex.Valid())
 	{
-		const float Alpha = SecondsRemaining >= 1.0f ? 1.0f : SecondsRemaining;
 		ColorRGBA TextColor = TextRender()->DefaultTextColor();
 		TextColor.a *= Alpha;
 		ColorRGBA OutlineColor = TextRender()->DefaultTextOutlineColor();
 		OutlineColor.a *= Alpha;
 		TextRender()->RenderTextContainer(m_TextContainerIndex, TextColor, OutlineColor);
 	}
+}
+
+void CBroadcast::RenderTerminal(float Alpha) const
+{
+	Ui()->MapScreen();
+	const CUIRect &Screen = *Ui()->Screen();
+	CTextCursor Cursor;
+	Cursor.m_FontSize = 16.0f;
+	Cursor.m_LineWidth = Screen.w - 40.0f;
+
+	CTextCursor MeasureCursor = Cursor;
+	MeasureCursor.m_Flags = 0;
+	TextRender()->TextEx(&MeasureCursor, m_aBroadcastText);
+	const float Width = MeasureCursor.m_LongestLineWidth + 20.0f;
+	const CUIRect Rect = {CUIRect::SnapWidth((Screen.w - Width) / 2.0f), CUIRect::SnapHeight(Screen.h * 40.0f / 300.0f), Width, MeasureCursor.Height()};
+	Rect.Draw(CUi::TERMINAL_HUD_COLOR.WithMultipliedAlpha(Alpha), IGraphics::CORNER_NONE, 0.0f);
+	TextRender()->TextColor(TextRender()->DefaultTextColor().WithMultipliedAlpha(Alpha));
+	Cursor.SetPosition(Rect.TopLeft() + vec2(10.0f, 0.0f));
+	TextRender()->TextEx(&Cursor, m_aBroadcastText);
+	TextRender()->TextColor(TextRender()->DefaultTextColor());
 }
 
 void CBroadcast::OnMessage(int MsgType, void *pRawMsg)

@@ -2700,6 +2700,7 @@ if(CLIENT)
     components/effects.h
     components/emoticon.cpp
     components/emoticon.h
+    components/emoticon_terminal.cpp
     components/envelope_state.cpp
     components/envelope_state.h
     components/flow.cpp
@@ -2710,6 +2711,7 @@ if(CLIENT)
     components/ghost.h
     components/hud.cpp
     components/hud.h
+    components/hud_terminal.cpp
     components/important_alert.cpp
     components/important_alert.h
     components/infomessages.cpp
@@ -2766,6 +2768,7 @@ if(CLIENT)
     components/race_demo.h
     components/scoreboard.cpp
     components/scoreboard.h
+    components/scoreboard_terminal.cpp
     components/skins.cpp
     components/skins.h
     components/skins7.cpp
@@ -2774,8 +2777,10 @@ if(CLIENT)
     components/sounds.h
     components/spectator.cpp
     components/spectator.h
+    components/spectator_terminal.cpp
     components/statboard.cpp
     components/statboard.h
+    components/statboard_terminal.cpp
     components/touch_controls.cpp
     components/touch_controls.h
     components/voting.cpp

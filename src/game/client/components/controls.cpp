@@ -9,6 +9,7 @@
 
 #include <engine/client.h>
 #include <engine/shared/config.h>
+#include <engine/terminal.h>
 
 #include <generated/protocol.h>
 
@@ -455,6 +456,15 @@ bool CControls::OnCursorMove(float x, float y, IInput::ECursorType CursorType)
 		return true;
 	}
 
+	const bool FreeView = GameClient()->m_Snap.m_SpecInfo.m_Active && GameClient()->m_Snap.m_SpecInfo.m_SpectatorId < 0;
+	if(CursorType == IInput::CURSOR_MOUSE && Input()->MouseIsAbsolute() && !FreeView)
+	{
+		m_aMousePos[g_Config.m_ClDummy] = PointerMousePos();
+		m_aMouseInputType[g_Config.m_ClDummy] = EMouseInputType::ABSOLUTE;
+		ClampMousePos();
+		return true;
+	}
+
 	float Factor = 1.0f;
 	if(g_Config.m_ClDyncam && g_Config.m_ClDyncamMousesens)
 	{
@@ -475,13 +485,40 @@ bool CControls::OnCursorMove(float x, float y, IInput::ECursorType CursorType)
 		}
 	}
 
-	if(GameClient()->m_Snap.m_SpecInfo.m_Active && GameClient()->m_Snap.m_SpecInfo.m_SpectatorId < 0)
+	if(FreeView)
+	{
 		Factor *= GameClient()->m_Camera.m_Zoom;
+		if(CursorType == IInput::CURSOR_MOUSE && Input()->MouseIsAbsolute())
+			m_aMousePos[g_Config.m_ClDummy] += PointerScrollMovement() * GameClient()->m_Camera.m_Zoom;
+	}
 
 	m_aMousePos[g_Config.m_ClDummy] += vec2(x, y) * Factor;
 	GameClient()->m_Controls.m_aMouseInputType[g_Config.m_ClDummy] = CControls::EMouseInputType::RELATIVE;
 	ClampMousePos();
 	return true;
+}
+
+vec2 CControls::PointerMousePos() const
+{
+	const CCamera &Camera = GameClient()->m_Camera;
+	const CScreenRect ScreenRect = Graphics()->MapScreenToWorld(Camera.m_Center.x, Camera.m_Center.y, 100.0f, 100.0f, 100.0f, 0, 0, Graphics()->ScreenAspect(), 1.0f);
+	const vec2 Pointer = ScreenRect.m_TopLeft + Input()->NativeMousePos() / vec2(Graphics()->WindowWidth(), Graphics()->WindowHeight()) * ScreenRect.Size();
+	if(GameClient()->m_Snap.m_SpecInfo.m_Active)
+		return Pointer - GameClient()->m_Snap.m_SpecInfo.m_Position;
+	const vec2 DyncamOffsetDelta = Camera.m_DyncamTargetCameraOffset - Camera.m_aDyncamCurrentCameraOffset[g_Config.m_ClDummy];
+	return Pointer - GameClient()->m_LocalCharacterPos + DyncamOffsetDelta - DyncamOffsetDelta / Camera.m_Zoom;
+}
+
+vec2 CControls::PointerScrollMovement()
+{
+	const float Seconds = std::min(Client()->LocalTime() - m_LastPointerScrollTime, 0.1f);
+	m_LastPointerScrollTime = Client()->LocalTime();
+	if(!Ui()->Terminal()->IsFocused())
+		return vec2(0.0f, 0.0f);
+	// The pointer cannot be moved further at the edges
+	const vec2 Position = Input()->NativeMousePos() / vec2(Graphics()->WindowWidth(), Graphics()->WindowHeight());
+	const auto &&Direction = [](float Value) { return Value < 0.025f ? -1.0f : (Value > 0.975f ? 1.0f : 0.0f); };
+	return vec2(Direction(Position.x), Direction(Position.y)) * 2000.0f * Seconds;
 }
 
 void CControls::ClampMousePos()

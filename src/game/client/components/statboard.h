@@ -3,9 +3,12 @@
 
 #include <engine/console.h>
 
+#include <generated/protocol.h>
+
 #include <game/client/component.h>
 
 #include <string>
+#include <vector>
 
 class CStatboard : public CComponent
 {
@@ -15,6 +18,7 @@ private:
 	int64_t m_ScreenshotTime;
 	static void ConKeyStats(IConsole::IResult *pResult, void *pUserData);
 	void RenderGlobalStats();
+	void RenderTerminal(const std::vector<const CNetObj_PlayerInfo *> &vpPlayers);
 	void AutoStatScreenshot();
 	void AutoStatCSV();
 

@@ -24,6 +24,7 @@
 #include <game/localization.h>
 
 #include <cmath>
+#include <tuple>
 
 CHud::CHud()
 {
@@ -115,6 +116,31 @@ void CHud::OnInit()
 	Graphics()->QuadContainerUpload(m_HudQuadContainerIndex);
 }
 
+int CHud::GameTimerSeconds() const
+{
+	const CNetObj_GameInfo *pGameInfoObj = GameClient()->m_Snap.m_pGameInfoObj;
+	if(pGameInfoObj->m_TimeLimit && pGameInfoObj->m_WarmupTimer <= 0)
+	{
+		if(pGameInfoObj->m_GameStateFlags & GAMESTATEFLAG_GAMEOVER)
+			return 0;
+		return pGameInfoObj->m_TimeLimit * 60 - ((Client()->GameTick(g_Config.m_ClDummy) - pGameInfoObj->m_RoundStartTick) / Client()->GameTickSpeed());
+	}
+	else if(pGameInfoObj->m_GameStateFlags & GAMESTATEFLAG_RACETIME)
+	{
+		// The Warmup timer is negative in this case to make sure that incompatible clients will not see a warmup timer
+		return (Client()->GameTick(g_Config.m_ClDummy) + pGameInfoObj->m_WarmupTimer) / Client()->GameTickSpeed();
+	}
+	return (Client()->GameTick(g_Config.m_ClDummy) - pGameInfoObj->m_RoundStartTick) / Client()->GameTickSpeed();
+}
+
+ColorRGBA CHud::GameTimerColor(int Time) const
+{
+	// last 60 sec red, last 10 sec blink
+	if(GameClient()->m_Snap.m_pGameInfoObj->m_TimeLimit && Time <= 60 && (GameClient()->m_Snap.m_pGameInfoObj->m_WarmupTimer <= 0))
+		return ColorRGBA(1.0f, 0.25f, 0.25f, Time <= 10 && (2 * time() / time_freq()) % 2 ? 0.5f : 1.0f);
+	return TextRender()->DefaultTextColor();
+}
+
 void CHud::RenderGameTimer()
 {
 	float Half = m_Width / 2.0f;
@@ -122,24 +148,7 @@ void CHud::RenderGameTimer()
 	if(!(GameClient()->m_Snap.m_pGameInfoObj->m_GameStateFlags & GAMESTATEFLAG_SUDDENDEATH))
 	{
 		char aBuf[32];
-		int Time = 0;
-		if(GameClient()->m_Snap.m_pGameInfoObj->m_TimeLimit && (GameClient()->m_Snap.m_pGameInfoObj->m_WarmupTimer <= 0))
-		{
-			Time = GameClient()->m_Snap.m_pGameInfoObj->m_TimeLimit * 60 - ((Client()->GameTick(g_Config.m_ClDummy) - GameClient()->m_Snap.m_pGameInfoObj->m_RoundStartTick) / Client()->GameTickSpeed());
-
-			if(GameClient()->m_Snap.m_pGameInfoObj->m_GameStateFlags & GAMESTATEFLAG_GAMEOVER)
-				Time = 0;
-		}
-		else if(GameClient()->m_Snap.m_pGameInfoObj->m_GameStateFlags & GAMESTATEFLAG_RACETIME)
-		{
-			// The Warmup timer is negative in this case to make sure that incompatible clients will not see a warmup timer
-			Time = (Client()->GameTick(g_Config.m_ClDummy) + GameClient()->m_Snap.m_pGameInfoObj->m_WarmupTimer) / Client()->GameTickSpeed();
-		}
-		else
-		{
-			Time = (Client()->GameTick(g_Config.m_ClDummy) - GameClient()->m_Snap.m_pGameInfoObj->m_RoundStartTick) / Client()->GameTickSpeed();
-		}
-
+		const int Time = GameTimerSeconds();
 		str_time((int64_t)Time * 100, ETimeFormat::DAYS, aBuf, sizeof(aBuf));
 		float FontSize = 10.0f;
 		static float s_TextWidthM = TextRender()->TextWidth(FontSize, "00:00", -1, -1.0f);
@@ -148,12 +157,7 @@ void CHud::RenderGameTimer()
 		static float s_TextWidth00D = TextRender()->TextWidth(FontSize, "00d 00:00:00", -1, -1.0f);
 		static float s_TextWidth000D = TextRender()->TextWidth(FontSize, "000d 00:00:00", -1, -1.0f);
 		float w = Time >= 3600 * 24 * 100 ? s_TextWidth000D : (Time >= 3600 * 24 * 10 ? s_TextWidth00D : (Time >= 3600 * 24 ? s_TextWidth0D : (Time >= 3600 ? s_TextWidthH : s_TextWidthM)));
-		// last 60 sec red, last 10 sec blink
-		if(GameClient()->m_Snap.m_pGameInfoObj->m_TimeLimit && Time <= 60 && (GameClient()->m_Snap.m_pGameInfoObj->m_WarmupTimer <= 0))
-		{
-			float Alpha = Time <= 10 && (2 * time() / time_freq()) % 2 ? 0.5f : 1.0f;
-			TextRender()->TextColor(1.0f, 0.25f, 0.25f, Alpha);
-		}
+		TextRender()->TextColor(GameTimerColor(Time));
 		TextRender()->Text(Half - w / 2, 2, FontSize, aBuf, -1.0f);
 		TextRender()->TextColor(1.0f, 1.0f, 1.0f, 1.0f);
 	}
@@ -167,7 +171,7 @@ void CHud::RenderPauseNotification()
 		const char *pText = Localize("Game paused");
 		float FontSize = 20.0f;
 		float w = TextRender()->TextWidth(FontSize, pText, -1, -1.0f);
-		TextRender()->Text(150.0f * Graphics()->ScreenAspect() + -w / 2.0f, 50.0f, FontSize, pText, -1.0f);
+		TextRender()->Text((m_Width - w) / 2.0f, 50.0f, FontSize, pText, -1.0f);
 	}
 }
 
@@ -180,6 +184,77 @@ void CHud::RenderSuddenDeath()
 		float FontSize = 12.0f;
 		float w = TextRender()->TextWidth(FontSize, pText, -1, -1.0f);
 		TextRender()->Text(Half - w / 2, 2, FontSize, pText, -1.0f);
+	}
+}
+
+int CHud::FindScoreHudPlayers(const CNetObj_PlayerInfo *(&apPlayerInfo)[2], int (&aPos)[2]) const
+{
+	int Local = -1;
+	aPos[0] = 1;
+	aPos[1] = 2;
+	std::fill(std::begin(apPlayerInfo), std::end(apPlayerInfo), nullptr);
+	int i = 0;
+	for(int t = 0; t < 2 && i < MAX_CLIENTS && GameClient()->m_Snap.m_apInfoByScore[i]; ++i)
+	{
+		if(GameClient()->m_Snap.m_apInfoByScore[i]->m_Team != TEAM_SPECTATORS)
+		{
+			apPlayerInfo[t] = GameClient()->m_Snap.m_apInfoByScore[i];
+			if(apPlayerInfo[t]->m_ClientId == GameClient()->m_Snap.m_LocalClientId)
+				Local = t;
+			++t;
+		}
+	}
+	// search local player info if not a spectator, nor within top2 scores
+	if(Local == -1 && GameClient()->m_Snap.m_pLocalInfo && GameClient()->m_Snap.m_pLocalInfo->m_Team != TEAM_SPECTATORS)
+	{
+		for(; i < MAX_CLIENTS && GameClient()->m_Snap.m_apInfoByScore[i]; ++i)
+		{
+			if(GameClient()->m_Snap.m_apInfoByScore[i]->m_Team != TEAM_SPECTATORS)
+				++aPos[1];
+			if(GameClient()->m_Snap.m_apInfoByScore[i]->m_ClientId == GameClient()->m_Snap.m_LocalClientId)
+			{
+				apPlayerInfo[1] = GameClient()->m_Snap.m_apInfoByScore[i];
+				Local = 1;
+				break;
+			}
+		}
+	}
+	return Local;
+}
+
+void CHud::FormatScore(const CNetObj_PlayerInfo *pPlayerInfo, char *pScore, int ScoreSize) const
+{
+	if(pPlayerInfo)
+	{
+		if(Client()->IsSixup() && GameClient()->m_Snap.m_pGameInfoObj->m_GameFlags & protocol7::GAMEFLAG_RACE)
+		{
+			str_time(absolute(static_cast<int64_t>(pPlayerInfo->m_Score)) / 10, ETimeFormat::MINS_CENTISECS, pScore, ScoreSize);
+		}
+		else if(GameClient()->m_GameInfo.m_TimeScore)
+		{
+			const CGameClient::CClientData &ClientData = GameClient()->m_aClients[pPlayerInfo->m_ClientId];
+			if(GameClient()->m_ReceivedDDNetPlayerFinishTimes && ClientData.m_FinishTimeSeconds != FinishTime::NOT_FINISHED_MILLIS)
+			{
+				const int64_t TimeMillis = static_cast<int64_t>(ClientData.m_FinishTimeSeconds) * 1000 + ClientData.m_FinishTimeMillis % 1000;
+				str_time(TimeMillis / 10, ETimeFormat::HOURS, pScore, ScoreSize);
+			}
+			else if(pPlayerInfo->m_Score != FinishTime::NOT_FINISHED_TIMESCORE)
+			{
+				str_time(absolute(static_cast<int64_t>(pPlayerInfo->m_Score)) * 100, ETimeFormat::HOURS, pScore, ScoreSize);
+			}
+			else
+			{
+				pScore[0] = 0;
+			}
+		}
+		else
+		{
+			str_format(pScore, ScoreSize, "%d", pPlayerInfo->m_Score);
+		}
+	}
+	else
+	{
+		pScore[0] = 0;
 	}
 }
 
@@ -304,71 +379,12 @@ void CHud::RenderScoreHud()
 		}
 		else
 		{
-			int Local = -1;
-			int aPos[2] = {1, 2};
-			const CNetObj_PlayerInfo *apPlayerInfo[2] = {nullptr, nullptr};
-			int i = 0;
-			for(int t = 0; t < 2 && i < MAX_CLIENTS && GameClient()->m_Snap.m_apInfoByScore[i]; ++i)
-			{
-				if(GameClient()->m_Snap.m_apInfoByScore[i]->m_Team != TEAM_SPECTATORS)
-				{
-					apPlayerInfo[t] = GameClient()->m_Snap.m_apInfoByScore[i];
-					if(apPlayerInfo[t]->m_ClientId == GameClient()->m_Snap.m_LocalClientId)
-						Local = t;
-					++t;
-				}
-			}
-			// search local player info if not a spectator, nor within top2 scores
-			if(Local == -1 && GameClient()->m_Snap.m_pLocalInfo && GameClient()->m_Snap.m_pLocalInfo->m_Team != TEAM_SPECTATORS)
-			{
-				for(; i < MAX_CLIENTS && GameClient()->m_Snap.m_apInfoByScore[i]; ++i)
-				{
-					if(GameClient()->m_Snap.m_apInfoByScore[i]->m_Team != TEAM_SPECTATORS)
-						++aPos[1];
-					if(GameClient()->m_Snap.m_apInfoByScore[i]->m_ClientId == GameClient()->m_Snap.m_LocalClientId)
-					{
-						apPlayerInfo[1] = GameClient()->m_Snap.m_apInfoByScore[i];
-						Local = 1;
-						break;
-					}
-				}
-			}
+			int aPos[2];
+			const CNetObj_PlayerInfo *apPlayerInfo[2];
+			const int Local = FindScoreHudPlayers(apPlayerInfo, aPos);
 			char aScore[2][16];
 			for(int t = 0; t < 2; ++t)
-			{
-				if(apPlayerInfo[t])
-				{
-					if(Client()->IsSixup() && GameClient()->m_Snap.m_pGameInfoObj->m_GameFlags & protocol7::GAMEFLAG_RACE)
-					{
-						str_time(absolute(static_cast<int64_t>(apPlayerInfo[t]->m_Score)) / 10, ETimeFormat::MINS_CENTISECS, aScore[t], sizeof(aScore[t]));
-					}
-					else if(GameClient()->m_GameInfo.m_TimeScore)
-					{
-						const CGameClient::CClientData &ClientData = GameClient()->m_aClients[apPlayerInfo[t]->m_ClientId];
-						if(GameClient()->m_ReceivedDDNetPlayerFinishTimes && ClientData.m_FinishTimeSeconds != FinishTime::NOT_FINISHED_MILLIS)
-						{
-							const int64_t TimeMillis = static_cast<int64_t>(ClientData.m_FinishTimeSeconds) * 1000 + ClientData.m_FinishTimeMillis % 1000;
-							str_time(TimeMillis / 10, ETimeFormat::HOURS, aScore[t], sizeof(aScore[t]));
-						}
-						else if(apPlayerInfo[t]->m_Score != FinishTime::NOT_FINISHED_TIMESCORE)
-						{
-							str_time(absolute(static_cast<int64_t>(apPlayerInfo[t]->m_Score)) * 100, ETimeFormat::HOURS, aScore[t], sizeof(aScore[t]));
-						}
-						else
-						{
-							aScore[t][0] = 0;
-						}
-					}
-					else
-					{
-						str_format(aScore[t], sizeof(aScore[t]), "%d", apPlayerInfo[t]->m_Score);
-					}
-				}
-				else
-				{
-					aScore[t][0] = 0;
-				}
-			}
+				FormatScore(apPlayerInfo[t], aScore[t], sizeof(aScore[t]));
 
 			bool RecreateScores = str_comp(aScore[0], m_aScoreInfo[0].m_aScoreText) != 0 || str_comp(aScore[1], m_aScoreInfo[1].m_aScoreText) != 0 || m_LastLocalClientId != GameClient()->m_Snap.m_LocalClientId;
 			m_LastLocalClientId = GameClient()->m_Snap.m_LocalClientId;
@@ -513,7 +529,7 @@ void CHud::RenderWarmupTimer()
 
 	const float FontSize = 20.0f;
 	const char *pTitle = Localize("Warmup");
-	TextRender()->Text(150.0f * Graphics()->ScreenAspect() - TextRender()->TextWidth(FontSize, pTitle) / 2.0f, 50.0f, FontSize, pTitle);
+	TextRender()->Text((m_Width - TextRender()->TextWidth(FontSize, pTitle)) / 2.0f, 50.0f, FontSize, pTitle);
 
 	const int Seconds = GameClient()->m_Snap.m_pGameInfoObj->m_WarmupTimer / Client()->GameTickSpeed();
 	char aWarmupTime[16];
@@ -528,7 +544,7 @@ void CHud::RenderWarmupTimer()
 		str_format(aWarmupTime, sizeof(aWarmupTime), "%d", Seconds);
 		TextWidth = TextRender()->TextWidth(FontSize, aWarmupTime);
 	}
-	TextRender()->Text(150.0f * Graphics()->ScreenAspect() - TextWidth / 2.0f, 75.0f, FontSize, aWarmupTime);
+	TextRender()->Text((m_Width - TextWidth) / 2.0f, 75.0f, FontSize, aWarmupTime);
 }
 
 void CHud::RenderTextInfo()
@@ -561,7 +577,7 @@ void CHud::RenderTextInfo()
 		if(m_FPSTextContainerIndex.Valid())
 			TextRender()->RecreateTextContainerSoft(m_FPSTextContainerIndex, &Cursor, aBuf);
 		else
-			TextRender()->CreateTextContainer(m_FPSTextContainerIndex, &Cursor, "0");
+			TextRender()->CreateTextContainer(m_FPSTextContainerIndex, &Cursor, aBuf);
 		TextRender()->SetRenderFlags(OldFlags);
 		if(m_FPSTextContainerIndex.Valid())
 		{
@@ -582,27 +598,29 @@ void CHud::RenderConnectionWarning()
 	{
 		const char *pText = Localize("Connection Problems…");
 		float w = TextRender()->TextWidth(24, pText, -1, -1.0f);
-		TextRender()->Text(150 * Graphics()->ScreenAspect() - w / 2, 50, 24, pText, -1.0f);
+		TextRender()->Text((m_Width - w) / 2.0f, 50, 24, pText, -1.0f);
 	}
+}
+
+bool CHud::ShowTeambalanceWarning() const
+{
+	const int TeamDiff = GameClient()->m_Snap.m_aTeamSize[TEAM_RED] - GameClient()->m_Snap.m_aTeamSize[TEAM_BLUE];
+	return GameClient()->IsTeamPlay() && g_Config.m_ClWarningTeambalance && absolute(TeamDiff) >= 2;
 }
 
 void CHud::RenderTeambalanceWarning()
 {
 	// render prompt about team-balance
 	bool Flash = time() / (time_freq() / 2) % 2 == 0;
-	if(GameClient()->IsTeamPlay())
+	if(ShowTeambalanceWarning())
 	{
-		int TeamDiff = GameClient()->m_Snap.m_aTeamSize[TEAM_RED] - GameClient()->m_Snap.m_aTeamSize[TEAM_BLUE];
-		if(g_Config.m_ClWarningTeambalance && (TeamDiff >= 2 || TeamDiff <= -2))
-		{
-			const char *pText = Localize("Please balance teams!");
-			if(Flash)
-				TextRender()->TextColor(1, 1, 0.5f, 1);
-			else
-				TextRender()->TextColor(0.7f, 0.7f, 0.2f, 1.0f);
-			TextRender()->Text(5, 50, 6, pText, -1.0f);
-			TextRender()->TextColor(TextRender()->DefaultTextColor());
-		}
+		const char *pText = Localize("Please balance teams!");
+		if(Flash)
+			TextRender()->TextColor(1, 1, 0.5f, 1);
+		else
+			TextRender()->TextColor(0.7f, 0.7f, 0.2f, 1.0f);
+		TextRender()->Text(5, 50, 6, pText, -1.0f);
+		TextRender()->TextColor(TextRender()->DefaultTextColor());
 	}
 }
 
@@ -839,6 +857,48 @@ void CHud::PreparePlayerStateQuads()
 	m_Team0ModeOffset = Graphics()->QuadContainerAddSprite(m_HudQuadContainerIndex, 0.f, 0.f, 12.f, 12.f);
 }
 
+std::pair<int, int> CHud::JumpsToDisplay(int ClientId) const
+{
+	const CCharacterCore *pCharacter = &GameClient()->m_aClients[ClientId].m_Predicted;
+	const CNetObj_Character *pPlayer = &GameClient()->m_aClients[ClientId].m_RenderCur;
+	if(!GameClient()->m_Snap.m_aCharacters[ClientId].m_HasExtendedDisplayInfo)
+	{
+		const int Jumps = std::clamp(absolute(GameClient()->m_Snap.m_aCharacters[ClientId].m_ExtendedData.m_Jumps), 0, 10);
+		return {Jumps, Jumps};
+	}
+
+	const bool Grounded = Collision()->IsOnGround(vec2(pPlayer->m_X, pPlayer->m_Y), CCharacterCore::PhysicalSize());
+	int UsedJumps = pCharacter->m_JumpedTotal;
+	if(pCharacter->m_Jumps > 1)
+	{
+		UsedJumps += !Grounded;
+	}
+	else if(pCharacter->m_Jumps == 1)
+	{
+		// If the player has only one jump, each jump is the last one
+		UsedJumps = pPlayer->m_Jumped & 2;
+	}
+	else if(pCharacter->m_Jumps == -1)
+	{
+		// The player has only one ground jump
+		UsedJumps = !Grounded;
+	}
+
+	if(pCharacter->m_EndlessJump && UsedJumps >= absolute(pCharacter->m_Jumps))
+	{
+		UsedJumps = absolute(pCharacter->m_Jumps) - 1;
+	}
+
+	int UnusedJumps = absolute(pCharacter->m_Jumps) - UsedJumps;
+	if(!(pPlayer->m_Jumped & 2) && UnusedJumps <= 0)
+	{
+		// In some edge cases when the player just got another number of jumps, UnusedJumps is not correct
+		UnusedJumps = 1;
+	}
+	const int TotalJumps = std::clamp(absolute(pCharacter->m_Jumps), 0, 10);
+	return {TotalJumps, std::clamp(UnusedJumps, 0, TotalJumps)};
+}
+
 void CHud::RenderPlayerState(const int ClientId)
 {
 	Graphics()->SetColor(1.f, 1.f, 1.f, 1.f);
@@ -850,43 +910,7 @@ void CHud::RenderPlayerState(const int ClientId)
 	if(g_Config.m_ClShowhudJumpsIndicator)
 	{
 		int AvailableJumpsToDisplay;
-		if(GameClient()->m_Snap.m_aCharacters[ClientId].m_HasExtendedDisplayInfo)
-		{
-			const bool Grounded = Collision()->IsOnGround(vec2(pPlayer->m_X, pPlayer->m_Y), CCharacterCore::PhysicalSize());
-			int UsedJumps = pCharacter->m_JumpedTotal;
-			if(pCharacter->m_Jumps > 1)
-			{
-				UsedJumps += !Grounded;
-			}
-			else if(pCharacter->m_Jumps == 1)
-			{
-				// If the player has only one jump, each jump is the last one
-				UsedJumps = pPlayer->m_Jumped & 2;
-			}
-			else if(pCharacter->m_Jumps == -1)
-			{
-				// The player has only one ground jump
-				UsedJumps = !Grounded;
-			}
-
-			if(pCharacter->m_EndlessJump && UsedJumps >= absolute(pCharacter->m_Jumps))
-			{
-				UsedJumps = absolute(pCharacter->m_Jumps) - 1;
-			}
-
-			int UnusedJumps = absolute(pCharacter->m_Jumps) - UsedJumps;
-			if(!(pPlayer->m_Jumped & 2) && UnusedJumps <= 0)
-			{
-				// In some edge cases when the player just got another number of jumps, UnusedJumps is not correct
-				UnusedJumps = 1;
-			}
-			TotalJumpsToDisplay = std::clamp(absolute(pCharacter->m_Jumps), 0, 10);
-			AvailableJumpsToDisplay = std::clamp(UnusedJumps, 0, TotalJumpsToDisplay);
-		}
-		else
-		{
-			TotalJumpsToDisplay = AvailableJumpsToDisplay = std::clamp(absolute(GameClient()->m_Snap.m_aCharacters[ClientId].m_ExtendedData.m_Jumps), 0, 10);
-		}
+		std::tie(TotalJumpsToDisplay, AvailableJumpsToDisplay) = JumpsToDisplay(ClientId);
 
 		// render available and used jumps
 		int JumpsOffsetY = ((GameClient()->m_GameInfo.m_HudHealthArmor && g_Config.m_ClShowhudHealthAmmo ? 24 : 0) +
@@ -1246,11 +1270,11 @@ void CHud::RenderNinjaBarPos(const float x, float y, const float Width, const fl
 	Graphics()->WrapNormal();
 }
 
-void CHud::RenderSpectatorCount()
+int CHud::SpectatorCount()
 {
 	if(!g_Config.m_ClShowhudSpectatorCount)
 	{
-		return;
+		return 0;
 	}
 
 	int Count = 0;
@@ -1273,7 +1297,7 @@ void CHud::RenderSpectatorCount()
 		if(!pSpectatorCount)
 		{
 			m_LastSpectatorCountTick = Client()->GameTick(g_Config.m_ClDummy);
-			return;
+			return 0;
 		}
 		Count = pSpectatorCount->m_NumSpectators;
 	}
@@ -1281,11 +1305,20 @@ void CHud::RenderSpectatorCount()
 	if(Count == 0)
 	{
 		m_LastSpectatorCountTick = Client()->GameTick(g_Config.m_ClDummy);
-		return;
+		return 0;
 	}
 
 	// 1 second delay
 	if(Client()->GameTick(g_Config.m_ClDummy) < m_LastSpectatorCountTick + Client()->GameTickSpeed())
+		return 0;
+
+	return Count;
+}
+
+void CHud::RenderSpectatorCount()
+{
+	const int Count = SpectatorCount();
+	if(Count == 0)
 		return;
 
 	char aBuf[16];
@@ -1554,6 +1587,26 @@ void CHud::RenderMovementInformation()
 	}
 }
 
+void CHud::SpectatorHudText(char *pText, int TextSize) const
+{
+	if(GameClient()->m_MultiView.IsActivated())
+	{
+		str_copy(pText, Localize("Multi-View"), TextSize);
+	}
+	else if(GameClient()->m_Snap.m_SpecInfo.m_SpectatorId != SPEC_FREEVIEW)
+	{
+		const auto &Player = GameClient()->m_aClients[GameClient()->m_Snap.m_SpecInfo.m_SpectatorId];
+		if(g_Config.m_ClShowIds)
+			str_format(pText, TextSize, Localize("Following %d: %s", "Spectating"), Player.ClientId(), Player.m_aName);
+		else
+			str_format(pText, TextSize, Localize("Following %s", "Spectating"), Player.m_aName);
+	}
+	else
+	{
+		str_copy(pText, Localize("Free-View"), TextSize);
+	}
+}
+
 void CHud::RenderSpectatorHud()
 {
 	if(!g_Config.m_ClShowhudSpectator)
@@ -1564,22 +1617,7 @@ void CHud::RenderSpectatorHud()
 
 	// draw the text
 	char aBuf[128];
-	if(GameClient()->m_MultiView.IsActivated())
-	{
-		str_copy(aBuf, Localize("Multi-View"));
-	}
-	else if(GameClient()->m_Snap.m_SpecInfo.m_SpectatorId != SPEC_FREEVIEW)
-	{
-		const auto &Player = GameClient()->m_aClients[GameClient()->m_Snap.m_SpecInfo.m_SpectatorId];
-		if(g_Config.m_ClShowIds)
-			str_format(aBuf, sizeof(aBuf), Localize("Following %d: %s", "Spectating"), Player.ClientId(), Player.m_aName);
-		else
-			str_format(aBuf, sizeof(aBuf), Localize("Following %s", "Spectating"), Player.m_aName);
-	}
-	else
-	{
-		str_copy(aBuf, Localize("Free-View"));
-	}
+	SpectatorHudText(aBuf, sizeof(aBuf));
 	TextRender()->Text(m_Width - 174.0f, m_Height - 15.0f + (15.f - 8.f) / 2.f, 8.0f, aBuf, -1.0f);
 
 	// draw the camera info
@@ -1671,6 +1709,14 @@ void CHud::OnRender()
 
 	if(!GameClient()->m_Snap.m_pGameInfoObj)
 		return;
+
+	if(Ui()->InTerminal())
+	{
+		if(g_Config.m_ClShowhud)
+			RenderTerminalHud();
+		RenderCursor();
+		return;
+	}
 
 	m_Width = 300.0f * Graphics()->ScreenAspect();
 	m_Height = 300.0f;
@@ -1781,94 +1827,76 @@ void CHud::OnMessage(int MsgType, void *pRawMsg)
 	}
 }
 
+// Fully visible for 4 seconds and blended out in the next 2 seconds
+float CHud::RaceEffectAlpha(int ReceivedTick) const
+{
+	const float Seconds = (Client()->GameTick(g_Config.m_ClDummy) - ReceivedTick) / (float)Client()->GameTickSpeed();
+	return std::clamp((6.0f - Seconds) / 2.0f, 0.0f, 1.0f);
+}
+
+void CHud::FormatTimeDiff(float Diff, char *pText, int TextSize) const
+{
+	char aTime[32];
+	str_time_float(absolute(Diff), ETimeFormat::HOURS_CENTISECS, aTime, sizeof(aTime));
+	str_format(pText, TextSize, "%s%s", Diff < 0.0f ? "-" : "+", aTime);
+}
+
+ColorRGBA CHud::TimeDiffColor(float Diff) const
+{
+	if(Diff == 0.0f)
+		return ColorRGBA(1.0f, 1.0f, 1.0f);
+	return Diff < 0.0f ? ColorRGBA(0.5f, 1.0f, 0.5f) : ColorRGBA(1.0f, 0.5f, 0.5f);
+}
+
 void CHud::RenderDDRaceEffects()
 {
 	if(m_DDRaceTime)
 	{
 		char aBuf[64];
-		char aTime[32];
-		if(m_ShowFinishTime && m_FinishTimeLastReceivedTick + Client()->GameTickSpeed() * 6 > Client()->GameTick(g_Config.m_ClDummy))
+		const float FinishTimeAlpha = RaceEffectAlpha(m_FinishTimeLastReceivedTick);
+		const float TimeCpAlpha = RaceEffectAlpha(m_TimeCpLastReceivedTick);
+		if(m_ShowFinishTime && FinishTimeAlpha > 0.0f)
 		{
+			char aTime[32];
 			str_time(m_DDRaceTime, ETimeFormat::HOURS_CENTISECS, aTime, sizeof(aTime));
 			str_format(aBuf, sizeof(aBuf), "Finish time: %s", aTime);
 
-			// calculate alpha (4 sec 1 than get lower the next 2 sec)
-			float Alpha = 1.0f;
-			if(m_FinishTimeLastReceivedTick + Client()->GameTickSpeed() * 4 < Client()->GameTick(g_Config.m_ClDummy) && m_FinishTimeLastReceivedTick + Client()->GameTickSpeed() * 6 > Client()->GameTick(g_Config.m_ClDummy))
-			{
-				// lower the alpha slowly to blend text out
-				Alpha = ((float)(m_FinishTimeLastReceivedTick + Client()->GameTickSpeed() * 6) - (float)Client()->GameTick(g_Config.m_ClDummy)) / (float)(Client()->GameTickSpeed() * 2);
-			}
-
-			TextRender()->TextColor(1, 1, 1, Alpha);
+			TextRender()->TextColor(1, 1, 1, FinishTimeAlpha);
 			CTextCursor Cursor;
-			Cursor.SetPosition(vec2(150 * Graphics()->ScreenAspect() - TextRender()->TextWidth(12, aBuf) / 2, 20));
+			Cursor.SetPosition(vec2((m_Width - TextRender()->TextWidth(12, aBuf)) / 2.0f, 20));
 			Cursor.m_FontSize = 12.0f;
 			TextRender()->RecreateTextContainer(m_DDRaceEffectsTextContainerIndex, &Cursor, aBuf);
 			if(m_FinishTimeDiff != 0.0f && m_DDRaceEffectsTextContainerIndex.Valid())
 			{
-				if(m_FinishTimeDiff < 0)
-				{
-					str_time_float(-m_FinishTimeDiff, ETimeFormat::HOURS_CENTISECS, aTime, sizeof(aTime));
-					str_format(aBuf, sizeof(aBuf), "-%s", aTime);
-					TextRender()->TextColor(0.5f, 1.0f, 0.5f, Alpha); // green
-				}
-				else
-				{
-					str_time_float(m_FinishTimeDiff, ETimeFormat::HOURS_CENTISECS, aTime, sizeof(aTime));
-					str_format(aBuf, sizeof(aBuf), "+%s", aTime);
-					TextRender()->TextColor(1.0f, 0.5f, 0.5f, Alpha); // red
-				}
+				FormatTimeDiff(m_FinishTimeDiff, aBuf, sizeof(aBuf));
+				TextRender()->TextColor(TimeDiffColor(m_FinishTimeDiff).WithAlpha(FinishTimeAlpha));
 				CTextCursor DiffCursor;
-				DiffCursor.SetPosition(vec2(150 * Graphics()->ScreenAspect() - TextRender()->TextWidth(10, aBuf) / 2, 34));
+				DiffCursor.SetPosition(vec2((m_Width - TextRender()->TextWidth(10, aBuf)) / 2.0f, 34));
 				DiffCursor.m_FontSize = 10.0f;
 				TextRender()->AppendTextContainer(m_DDRaceEffectsTextContainerIndex, &DiffCursor, aBuf);
 			}
 			if(m_DDRaceEffectsTextContainerIndex.Valid())
 			{
 				auto OutlineColor = TextRender()->DefaultTextOutlineColor();
-				OutlineColor.a *= Alpha;
+				OutlineColor.a *= FinishTimeAlpha;
 				TextRender()->RenderTextContainer(m_DDRaceEffectsTextContainerIndex, TextRender()->DefaultTextColor(), OutlineColor);
 			}
 			TextRender()->TextColor(TextRender()->DefaultTextColor());
 		}
-		else if(g_Config.m_ClShowhudTimeCpDiff && !m_ShowFinishTime && m_TimeCpLastReceivedTick + Client()->GameTickSpeed() * 6 > Client()->GameTick(g_Config.m_ClDummy))
+		else if(g_Config.m_ClShowhudTimeCpDiff && !m_ShowFinishTime && TimeCpAlpha > 0.0f)
 		{
-			if(m_TimeCpDiff < 0)
-			{
-				str_time_float(-m_TimeCpDiff, ETimeFormat::HOURS_CENTISECS, aTime, sizeof(aTime));
-				str_format(aBuf, sizeof(aBuf), "-%s", aTime);
-			}
-			else
-			{
-				str_time_float(m_TimeCpDiff, ETimeFormat::HOURS_CENTISECS, aTime, sizeof(aTime));
-				str_format(aBuf, sizeof(aBuf), "+%s", aTime);
-			}
-
-			// calculate alpha (4 sec 1 than get lower the next 2 sec)
-			float Alpha = 1.0f;
-			if(m_TimeCpLastReceivedTick + Client()->GameTickSpeed() * 4 < Client()->GameTick(g_Config.m_ClDummy) && m_TimeCpLastReceivedTick + Client()->GameTickSpeed() * 6 > Client()->GameTick(g_Config.m_ClDummy))
-			{
-				// lower the alpha slowly to blend text out
-				Alpha = ((float)(m_TimeCpLastReceivedTick + Client()->GameTickSpeed() * 6) - (float)Client()->GameTick(g_Config.m_ClDummy)) / (float)(Client()->GameTickSpeed() * 2);
-			}
-
-			if(m_TimeCpDiff > 0)
-				TextRender()->TextColor(1.0f, 0.5f, 0.5f, Alpha); // red
-			else if(m_TimeCpDiff < 0)
-				TextRender()->TextColor(0.5f, 1.0f, 0.5f, Alpha); // green
-			else if(!m_TimeCpDiff)
-				TextRender()->TextColor(1, 1, 1, Alpha); // white
+			FormatTimeDiff(m_TimeCpDiff, aBuf, sizeof(aBuf));
+			TextRender()->TextColor(TimeDiffColor(m_TimeCpDiff).WithAlpha(TimeCpAlpha));
 
 			CTextCursor Cursor;
-			Cursor.SetPosition(vec2(150 * Graphics()->ScreenAspect() - TextRender()->TextWidth(10, aBuf) / 2, 20));
+			Cursor.SetPosition(vec2((m_Width - TextRender()->TextWidth(10, aBuf)) / 2.0f, 20));
 			Cursor.m_FontSize = 10.0f;
 			TextRender()->RecreateTextContainer(m_DDRaceEffectsTextContainerIndex, &Cursor, aBuf);
 
 			if(m_DDRaceEffectsTextContainerIndex.Valid())
 			{
 				auto OutlineColor = TextRender()->DefaultTextOutlineColor();
-				OutlineColor.a *= Alpha;
+				OutlineColor.a *= TimeCpAlpha;
 				TextRender()->RenderTextContainer(m_DDRaceEffectsTextContainerIndex, TextRender()->DefaultTextColor(), OutlineColor);
 			}
 			TextRender()->TextColor(TextRender()->DefaultTextColor());

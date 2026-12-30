@@ -16,6 +16,7 @@ class CBroadcast : public CComponent
 	STextContainerIndex m_TextContainerIndex;
 
 	void RenderServerBroadcast();
+	void RenderTerminal(float Alpha) const;
 
 public:
 	int Sizeof() const override { return sizeof(*this); }

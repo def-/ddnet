@@ -24,6 +24,8 @@ class CEmoticon : public CComponent
 	static void ConKeyEmoticon(IConsole::IResult *pResult, void *pUserData);
 	static void ConEmote(IConsole::IResult *pResult, void *pUserData);
 
+	void RenderTerminal(vec2 Center);
+
 public:
 	CEmoticon();
 	int Sizeof() const override { return sizeof(*this); }
@@ -37,6 +39,9 @@ public:
 
 	void Emote(int Emoticon);
 	void EyeEmote(int EyeEmote);
+
+	// Text that replaces the image of the emoticon
+	void RenderTerminalBubble(vec2 Left, int Emoticon, float Alpha) const;
 
 	bool IsActive() const { return m_Active; }
 };

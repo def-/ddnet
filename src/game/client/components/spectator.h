@@ -29,6 +29,10 @@ class CSpectator : public CComponent
 
 	bool CanChangeSpectatorId();
 	void SpectateNext(bool Reverse);
+	int SpectatorId() const;
+	// Spectates the player or toggles the player in the multi view
+	void PressPlayer(int ClientId);
+	void RenderTerminal();
 
 	static void ConKeySpectator(IConsole::IResult *pResult, void *pUserData);
 	static void ConSpectate(IConsole::IResult *pResult, void *pUserData);

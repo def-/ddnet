@@ -10,6 +10,8 @@
 
 #include <game/client/component.h>
 
+#include <utility>
+
 struct SScoreInfo
 {
 	SScoreInfo()
@@ -69,15 +71,18 @@ class CHud : public CComponent
 
 	void RenderTextInfo();
 	void RenderConnectionWarning();
+	bool ShowTeambalanceWarning() const;
 	void RenderTeambalanceWarning();
 
 	void PrepareAmmoHealthAndArmorQuads();
 	void RenderAmmoHealthAndArmor(const CNetObj_Character *pCharacter);
 
 	void PreparePlayerStateQuads();
+	std::pair<int, int> JumpsToDisplay(int ClientId) const; // total and available jumps
 	void RenderPlayerState(int ClientId);
 
 	int m_LastSpectatorCountTick;
+	int SpectatorCount();
 	void RenderSpectatorCount();
 	void RenderDummyActions();
 	void RenderMovementInformation();
@@ -94,16 +99,33 @@ class CHud : public CComponent
 	};
 	class CMovementInformation GetMovementInformation(int ClientId, int Conn) const;
 
+	int GameTimerSeconds() const;
+	ColorRGBA GameTimerColor(int Time) const;
 	void RenderGameTimer();
 	void RenderPauseNotification();
 	void RenderSuddenDeath();
 
+	int FindScoreHudPlayers(const CNetObj_PlayerInfo *(&apPlayerInfo)[2], int (&aPos)[2]) const; // returns the index of the local player or -1
+	void FormatScore(const CNetObj_PlayerInfo *pPlayerInfo, char *pScore, int ScoreSize) const;
 	void RenderScoreHud();
 	int m_LastLocalClientId = -1;
 
+	void SpectatorHudText(char *pText, int TextSize) const;
 	void RenderSpectatorHud();
 	void RenderWarmupTimer();
 	void RenderLocalTime(float x);
+
+	void RenderTerminalLabel(float &x, float y, const char *pText, ColorRGBA TextColor, ColorRGBA BackgroundColor, int Align);
+	void RenderTerminalMeter(float &y, const char *pSymbol, int Value, int Max, ColorRGBA Color);
+	void RenderTerminalHealthAndAmmo(const CNetObj_Character *pCharacter, float &y);
+	void RenderTerminalPlayerState(int ClientId, float &y);
+	void RenderTerminalRecord(float y);
+	void RenderTerminalTeamScore(float &y);
+	void RenderTerminalScore(float &y);
+	void RenderTerminalMovementInformation(int ClientId, float &y);
+	void RenderTerminalSpectatorHud(float &y);
+	void RenderTerminalNotices();
+	void RenderTerminalHud();
 
 	static constexpr float MOVEMENT_INFORMATION_LINE_HEIGHT = 8.0f;
 
@@ -125,6 +147,9 @@ public:
 
 private:
 	void RenderRecord();
+	float RaceEffectAlpha(int ReceivedTick) const;
+	void FormatTimeDiff(float Diff, char *pText, int TextSize) const;
+	ColorRGBA TimeDiffColor(float Diff) const;
 	void RenderDDRaceEffects();
 	float m_TimeCpDiff;
 	float m_aPlayerRecord[NUM_DUMMIES];

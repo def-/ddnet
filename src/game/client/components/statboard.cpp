@@ -183,12 +183,18 @@ void CStatboard::RenderGlobalStats()
 
 	// Dirty hack. Do not show scoreboard if there are more than 32 players
 	// remove as soon as support of more than 32 players is required
-	if(NumPlayers > 32)
+	if(NumPlayers > 32 && !Ui()->InTerminal())
 		return;
 
 	//clear motd if it is active
 	if(GameClient()->m_Motd.IsActive())
 		GameClient()->m_Motd.Clear();
+
+	if(Ui()->InTerminal())
+	{
+		RenderTerminal({apPlayers, apPlayers + NumPlayers});
+		return;
+	}
 
 	bool GameWithFlags = GameClient()->m_Snap.m_pGameInfoObj &&
 			     GameClient()->m_Snap.m_pGameInfoObj->m_GameFlags & GAMEFLAG_FLAGS;

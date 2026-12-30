@@ -60,6 +60,7 @@ class CInfoMessages : public CComponent
 	void AddInfoMsg(const CInfoMsg &InfoMsg);
 	void RenderKillMsg(const CInfoMsg &InfoMsg, float x, float y);
 	void RenderFinishMsg(const CInfoMsg &InfoMsg, float x, float y);
+	void RenderTerminalMsg(const CInfoMsg &InfoMsg, float y);
 
 	void OnTeamKillMessage(const struct CNetMsg_Sv_KillMsgTeam *pMsg);
 	void OnKillMessage(const struct CNetMsg_Sv_KillMsg *pMsg);

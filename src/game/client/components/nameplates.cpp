@@ -12,6 +12,7 @@
 #include <game/client/gameclient.h>
 #include <game/client/prediction/entities/character.h>
 
+#include <algorithm>
 #include <memory>
 #include <vector>
 
@@ -91,12 +92,31 @@ protected:
 	{
 		Reset(This);
 	}
+	void CreateText(CGameClient &This, float FontSize, const char *pText)
+	{
+		// The text is always one row high in the terminal
+		const float RowHeight = This.TextRender()->CharacterSize().y;
+		CTextCursor Cursor;
+		Cursor.m_FontSize = RowHeight > 0.0f ? RowHeight : FontSize;
+		This.TextRender()->CreateOrAppendTextContainer(m_TextContainerIndex, &Cursor, pText);
+	}
+	void UpdateSize(CGameClient &This)
+	{
+		const STextBoundingBox Container = This.TextRender()->GetBoundingBoxTextContainer(m_TextContainerIndex);
+		m_Size = vec2(Container.m_W, Container.m_H);
+		const vec2 CharacterSize = This.TextRender()->CharacterSize();
+		if(CharacterSize.y > 0.0f)
+			m_Padding = vec2(CharacterSize.x, 0.0f);
+	}
 
 public:
 	void Update(CGameClient &This, const CNamePlateData &Data) override
 	{
 		if(!UpdateNeeded(This, Data) && m_TextContainerIndex.Valid())
+		{
+			UpdateSize(This);
 			return;
+		}
 
 		// Set flags
 		unsigned int Flags = ETextRenderFlags::TEXT_RENDER_FLAG_NO_FIRST_CHARACTER_X_BEARING | ETextRenderFlags::TEXT_RENDER_FLAG_NO_LAST_CHARACTER_ADVANCE;
@@ -126,8 +146,7 @@ public:
 			return;
 		}
 
-		const STextBoundingBox Container = This.TextRender()->GetBoundingBoxTextContainer(m_TextContainerIndex);
-		m_Size = vec2(Container.m_W, Container.m_H);
+		UpdateSize(This);
 	}
 	void Reset(CGameClient &This) override
 	{
@@ -291,9 +310,7 @@ protected:
 			str_format(m_aText, sizeof(m_aText), "%d", m_ClientId);
 		else
 			str_format(m_aText, sizeof(m_aText), "%d:", m_ClientId);
-		CTextCursor Cursor;
-		Cursor.m_FontSize = m_FontSize;
-		This.TextRender()->CreateOrAppendTextContainer(m_TextContainerIndex, &Cursor, m_aText);
+		CreateText(This, m_FontSize, m_aText);
 	}
 
 public:
@@ -321,10 +338,8 @@ protected:
 	void UpdateText(CGameClient &This, const CNamePlateData &Data) override
 	{
 		m_FontSize = Data.m_FontSize;
-		CTextCursor Cursor;
 		This.TextRender()->SetFontPreset(EFontPreset::ICON_FONT);
-		Cursor.m_FontSize = m_FontSize;
-		This.TextRender()->CreateOrAppendTextContainer(m_TextContainerIndex, &Cursor, FontIcon::HEART);
+		CreateText(This, m_FontSize, FontIcon::HEART);
 		This.TextRender()->SetFontPreset(EFontPreset::DEFAULT_FONT);
 	}
 
@@ -355,9 +370,7 @@ protected:
 	{
 		m_FontSize = Data.m_FontSize;
 		str_copy(m_aText, Data.m_aName);
-		CTextCursor Cursor;
-		Cursor.m_FontSize = m_FontSize;
-		This.TextRender()->CreateOrAppendTextContainer(m_TextContainerIndex, &Cursor, m_aText);
+		CreateText(This, m_FontSize, m_aText);
 	}
 
 public:
@@ -384,9 +397,7 @@ protected:
 	{
 		m_FontSize = Data.m_FontSizeClan;
 		str_copy(m_aText, Data.m_aClan);
-		CTextCursor Cursor;
-		Cursor.m_FontSize = m_FontSize;
-		This.TextRender()->CreateOrAppendTextContainer(m_TextContainerIndex, &Cursor, m_aText);
+		CreateText(This, m_FontSize, m_aText);
 	}
 
 public:
@@ -464,9 +475,7 @@ protected:
 		m_FontSize = Data.m_FontSizeHookStrongWeak;
 		m_StrongWeakId = Data.m_HookStrongWeakId;
 		str_format(m_aText, sizeof(m_aText), "%d", m_StrongWeakId);
-		CTextCursor Cursor;
-		Cursor.m_FontSize = m_FontSize;
-		This.TextRender()->CreateOrAppendTextContainer(m_TextContainerIndex, &Cursor, m_aText);
+		CreateText(This, m_FontSize, m_aText);
 	}
 
 public:
@@ -580,6 +589,39 @@ public:
 		}
 		RenderLine(This, Position, LineSize, Start, m_vpParts.end());
 		This.Graphics()->SetColor(1.0f, 1.0f, 1.0f, 1.0f);
+	}
+	CUIRect VisibleRect(vec2 PositionBottomMiddle) const
+	{
+		CUIRect Rect = {PositionBottomMiddle.x, PositionBottomMiddle.y, 0.0f, 0.0f};
+		float Bottom = PositionBottomMiddle.y;
+		vec2 LineSize = vec2(0.0f, 0.0f);
+		bool LineVisible = false;
+		for(size_t Index = 0; Index <= m_vpParts.size(); Index++)
+		{
+			if(Index == m_vpParts.size() || m_vpParts[Index]->NewLine())
+			{
+				if(LineVisible)
+				{
+					if(Rect.h == 0.0f)
+						Rect.y = Bottom;
+					Rect.w = std::max(Rect.w, LineSize.x);
+					Rect.h += Rect.y - (Bottom - LineSize.y);
+					Rect.y = Bottom - LineSize.y;
+				}
+				Bottom -= LineSize.y;
+				LineSize = vec2(0.0f, 0.0f);
+				LineVisible = false;
+				continue;
+			}
+			const CNamePlatePart &Part = *m_vpParts[Index];
+			if(!Part.Visible() && !Part.ShiftOnInvis())
+				continue;
+			LineSize.x += Part.Size().x + Part.Padding().x;
+			LineSize.y = std::max(LineSize.y, Part.Size().y + Part.Padding().y);
+			LineVisible = LineVisible || Part.Visible();
+		}
+		Rect.x -= Rect.w / 2.0f;
+		return Rect;
 	}
 	vec2 Size() const
 	{
@@ -763,7 +805,34 @@ void CNamePlates::RenderNamePlateGame(vec2 Position, const CNetObj_PlayerInfo *p
 	// Check if the nameplate is actually on screen
 	CNamePlate &NamePlate = m_pData->m_aNamePlates[pPlayerInfo->m_ClientId];
 	NamePlate.Update(*GameClient(), Data);
-	NamePlate.Render(*GameClient(), Position - vec2(0.0f, (float)g_Config.m_ClNamePlatesOffset));
+	Position.y -= g_Config.m_ClNamePlatesOffset;
+	if(Ui()->InTerminal() && !MoveToFreeRow(Position, NamePlate.VisibleRect(Position)))
+		return;
+	NamePlate.Render(*GameClient(), Position);
+}
+
+bool CNamePlates::MoveToFreeRow(vec2 &Position, CUIRect Rect)
+{
+	static constexpr int MAX_ROWS = 5;
+	const vec2 CharacterSize = TextRender()->CharacterSize();
+	Rect.x -= CharacterSize.x;
+	Rect.w += 2.0f * CharacterSize.x;
+	Rect.y += 0.1f * CharacterSize.y;
+	Rect.h -= 0.2f * CharacterSize.y;
+	for(int Row = 0; Row < MAX_ROWS; Row++)
+	{
+		const bool Free = std::none_of(m_vTerminalRects.begin(), m_vTerminalRects.end(), [&](const CUIRect &Other) {
+			return Rect.x < Other.x + Other.w && Other.x < Rect.x + Rect.w && Rect.y < Other.y + Other.h && Other.y < Rect.y + Rect.h;
+		});
+		if(Free)
+		{
+			m_vTerminalRects.push_back(Rect);
+			return true;
+		}
+		Position.y -= CharacterSize.y;
+		Rect.y -= CharacterSize.y;
+	}
+	return false;
 }
 
 void CNamePlates::RenderNamePlatePreview(vec2 Position, int Dummy)
@@ -866,6 +935,7 @@ void CNamePlates::OnRender()
 	if(!g_Config.m_ClNamePlates && !g_Config.m_ClNamePlatesOwn && ShowDirection == 0)
 		return;
 
+	m_vTerminalRects.clear();
 	for(int i = 0; i < MAX_CLIENTS; i++)
 	{
 		const CNetObj_PlayerInfo *pInfo = GameClient()->m_Snap.m_apPlayerInfos[i];

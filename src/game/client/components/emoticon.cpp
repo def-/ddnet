@@ -63,8 +63,7 @@ bool CEmoticon::OnCursorMove(float x, float y, IInput::ECursorType CursorType)
 	if(!m_Active)
 		return false;
 
-	Ui()->ConvertMouseMove(&x, &y, CursorType);
-	m_SelectorMouse += vec2(x, y);
+	Ui()->MoveSelector(m_SelectorMouse, vec2(x, y), CursorType, Ui()->Screen()->Size());
 	return true;
 }
 
@@ -147,6 +146,12 @@ void CEmoticon::OnRender()
 
 	Ui()->MapScreen();
 
+	if(!Ui()->ShowsDetails(50.0f))
+	{
+		RenderTerminal(ScreenCenter);
+		return;
+	}
+
 	Graphics()->TextureClear();
 	Graphics()->QuadsBegin();
 	Graphics()->SetColor(0, 0, 0, 0.3f);
@@ -201,7 +206,8 @@ void CEmoticon::OnRender()
 	else
 		m_SelectedEyeEmote = -1;
 
-	RenderTools()->RenderCursor(ScreenCenter + m_SelectorMouse, 24.0f);
+	if(!Input()->MouseIsAbsolute())
+		RenderTools()->RenderCursor(ScreenCenter + m_SelectorMouse, 24.0f);
 }
 
 void CEmoticon::Emote(int Emoticon)

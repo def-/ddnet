@@ -160,6 +160,9 @@ class CChat : public CComponent
 	bool LineShouldHighlight(const char *pLine, const char *pName);
 	void StoreSave(const char *pText);
 
+	float HeightLimit(bool IsScoreBoardOpen) const;
+	void RenderTerminalInputBackground(vec2 Position, float Width) const;
+
 public:
 	CChat();
 	int Sizeof() const override { return sizeof(*this); }

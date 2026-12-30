@@ -52,6 +52,7 @@ public:
 	// Keys can only be held if the terminal reports when they are released
 	virtual bool ReportsKeyRelease() const = 0;
 	virtual bool ReportsMousePixels() const = 0;
+	virtual bool AllowsImages() const = 0;
 	virtual bool SupportsImages() const = 0;
 
 	// Videos and screenshots have the size and the text of the normal client instead of cells

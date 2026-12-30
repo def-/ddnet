@@ -6,7 +6,7 @@ The client can run in a terminal on Linux, macOS and other Unix systems, also ov
 ./DDNet --terminal
 ```
 
-Other command line arguments work as usual. Screenshots, videos and demos are the same as in a window.
+Use `--tty` instead of `--terminal` to never show images, only text and block characters. Other command line arguments work as usual. Screenshots, videos and demos are the same as in a window.
 
 ## Terminals
 

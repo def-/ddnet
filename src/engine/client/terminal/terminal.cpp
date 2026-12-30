@@ -300,6 +300,7 @@ class CTerminal : public IEngineTerminal
 	int m_File = -1;
 	int m_aSignalPipe[2] = {-1, -1};
 	termios m_RawMode;
+	bool m_AllowImages = false;
 	std::atomic<bool> m_Active = false;
 
 	CTerminalCapabilities m_Capabilities;
@@ -352,7 +353,7 @@ public:
 	~CTerminal() override { Close(); }
 	void Shutdown() override { Close(); }
 
-	bool Open(char *pError, size_t ErrorSize) override REQUIRES(!m_Lock);
+	bool Open(bool AllowImages, char *pError, size_t ErrorSize) override REQUIRES(!m_Lock);
 	void Close() override;
 
 	bool IsOpen() const override { return m_Active; }
@@ -364,6 +365,7 @@ public:
 	ETerminalColors Colors() const override { return m_Colors; }
 	bool ReportsKeyRelease() const override { return (m_Capabilities.m_KeyboardFlags & TerminalKeyboardFlag::EVENT_TYPES) != 0; }
 	bool ReportsMousePixels() const override { return m_Capabilities.m_PixelMouse; }
+	bool AllowsImages() const override { return m_AllowImages; }
 	bool SupportsImages() const override { return m_Capabilities.m_Images; }
 	bool IsOffscreen() const override { return m_Offscreen; }
 	void SetOffscreen(bool Offscreen) override { m_Offscreen = Offscreen; }
@@ -392,7 +394,7 @@ public:
 	void Notify(const char *pTitle, const char *pMessage) override REQUIRES(!m_Lock);
 };
 
-bool CTerminal::Open(char *pError, size_t ErrorSize)
+bool CTerminal::Open(bool AllowImages, char *pError, size_t ErrorSize)
 {
 	if(!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO))
 	{
@@ -445,6 +447,7 @@ bool CTerminal::Open(char *pError, size_t ErrorSize)
 	for(size_t i = 0; i < std::size(gs_aaSharedImages); i++)
 		str_format(gs_aaSharedImages[i], sizeof(gs_aaSharedImages[i]), "/ddnet-%d-%d", (int)getpid(), (int)i);
 	tcsetattr(m_File, TCSAFLUSH, &m_RawMode);
+	m_AllowImages = AllowImages;
 	Query();
 	SetGraphics(ETerminalGraphics::AUTOMATIC, ETerminalColors::AUTOMATIC);
 	RedirectOutput();
@@ -465,7 +468,7 @@ static std::string Base64(const void *pData, size_t Size)
 
 void CTerminal::Query()
 {
-	if(!m_Capabilities.IsMultiplexer()) // tmux uses the text of the query as title
+	if(m_AllowImages && !m_Capabilities.IsMultiplexer()) // tmux uses the text of the query as title
 	{
 		const char *pSharedImage = gs_aaSharedImages[0];
 		if(WriteSharedImage(pSharedImage, "\0\0\0", 3))
@@ -947,7 +950,7 @@ class CTerminal : public IEngineTerminal
 	CTerminalCapabilities m_Capabilities;
 
 public:
-	bool Open(char *pError, size_t ErrorSize) override
+	bool Open(bool AllowImages, char *pError, size_t ErrorSize) override
 	{
 		str_copy(pError, "Terminals are not supported on this platform.", ErrorSize);
 		return false;
@@ -963,6 +966,7 @@ public:
 	ETerminalColors Colors() const override { return ETerminalColors::PALETTE; }
 	bool ReportsKeyRelease() const override { return false; }
 	bool ReportsMousePixels() const override { return false; }
+	bool AllowsImages() const override { return false; }
 	bool SupportsImages() const override { return false; }
 	bool IsOffscreen() const override { return false; }
 	void SetOffscreen(bool Offscreen) override {}

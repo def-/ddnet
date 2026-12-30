@@ -4919,6 +4919,7 @@ int main(int argc, const char **argv)
 	CCmdlineFix CmdlineFix(&argc, &argv);
 
 	bool UseTerminal = false;
+	bool AllowTerminalImages = true;
 	std::vector<std::shared_ptr<ILogger>> vpLoggers;
 	std::shared_ptr<ILogger> pStdoutLogger = nullptr;
 #if defined(CONF_PLATFORM_ANDROID)
@@ -4934,6 +4935,11 @@ int main(int argc, const char **argv)
 		if(str_comp("--terminal", argv[i]) == 0)
 		{
 			UseTerminal = true;
+		}
+		if(str_comp("--tty", argv[i]) == 0)
+		{
+			UseTerminal = true;
+			AllowTerminalImages = false;
 		}
 	}
 	if(!Silent && !UseTerminal)
@@ -5328,7 +5334,7 @@ int main(int argc, const char **argv)
 	if(UseTerminal)
 	{
 		char aError[256];
-		if(!pTerminal->Open(aError, sizeof(aError)))
+		if(!pTerminal->Open(AllowTerminalImages, aError, sizeof(aError)))
 		{
 			pClient->ShowMessageBox({.m_pTitle = "Terminal Error", .m_pMessage = aError});
 			PerformAllCleanup();

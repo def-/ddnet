@@ -41,7 +41,8 @@ class IEngineTerminal : public ITerminal
 {
 	MACRO_INTERFACE("engineterminal")
 public:
-	virtual bool Open(char *pError, size_t ErrorSize) = 0;
+	// Without images only text and block characters are used
+	virtual bool Open(bool AllowImages, char *pError, size_t ErrorSize) = 0;
 	// Restores the previous state of the terminal
 	virtual void Close() = 0;
 

@@ -607,7 +607,7 @@ void CMenus::RenderSettingsTerminal(CUIRect MainView)
 	std::string Text;
 	if(const char *pProblem = TerminalProblem())
 		Text = pProblem;
-	if(str_startswith_nocase(pTerminal->Name(), "iTerm2") != nullptr && !pTerminal->SupportsImages())
+	if(str_startswith_nocase(pTerminal->Name(), "iTerm2") != nullptr && pTerminal->AllowsImages() && !pTerminal->SupportsImages())
 	{
 		if(!Text.empty())
 			Text += "\n\n";

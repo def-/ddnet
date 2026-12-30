@@ -2589,6 +2589,10 @@ if(CLIENT)
     backend/opengles/gles_class_defines.h
     backend/opengles/opengles_sl.cpp
     backend/opengles/opengles_sl_program.cpp
+    backend/terminal/rasterizer.cpp
+    backend/terminal/rasterizer.h
+    backend/terminal/task_pool.cpp
+    backend/terminal/task_pool.h
     backend/vulkan/backend_vulkan.cpp
     backend/vulkan/backend_vulkan.h
     backend_egl.cpp
@@ -3498,6 +3502,7 @@ if((GTEST_FOUND OR DOWNLOAD_GTEST) AND SERVER)
     os_test.cpp
     packer_test.cpp
     prng_test.cpp
+    rasterizer_test.cpp
     replace_words_test.cpp
     score_test.cpp
     secure_random_test.cpp
@@ -3522,6 +3527,10 @@ if((GTEST_FOUND OR DOWNLOAD_GTEST) AND SERVER)
   )
   set(TESTS_EXTRA
     # tidy-alphabetical-start
+    src/engine/client/backend/terminal/rasterizer.cpp
+    src/engine/client/backend/terminal/rasterizer.h
+    src/engine/client/backend/terminal/task_pool.cpp
+    src/engine/client/backend/terminal/task_pool.h
     src/engine/client/blocklist_driver.cpp
     src/engine/client/blocklist_driver.h
     src/engine/client/serverbrowser.cpp

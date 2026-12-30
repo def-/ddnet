@@ -2335,6 +2335,7 @@ set_src(ENGINE_INTERFACE GLOB src/engine
   sqlite.h
   steam.h
   storage.h
+  terminal.h
   textrender.h
   updater.h
   uuid.h
@@ -2636,6 +2637,14 @@ if(CLIENT)
     sound.h
     sqlite.cpp
     steam.cpp
+    terminal/terminal.cpp
+    terminal/terminal.h
+    terminal/terminal_cells.cpp
+    terminal/terminal_cells.h
+    terminal/terminal_input.cpp
+    terminal/terminal_input.h
+    terminal/unicode_width.cpp
+    terminal/unicode_width.h
     text.cpp
     updater.cpp
     updater.h
@@ -3499,6 +3508,7 @@ if((GTEST_FOUND OR DOWNLOAD_GTEST) AND SERVER)
     str_test.cpp
     swap_endian_test.cpp
     teehistorian_test.cpp
+    terminal_test.cpp
     test.cpp
     test.h
     thread_test.cpp
@@ -3521,6 +3531,14 @@ if((GTEST_FOUND OR DOWNLOAD_GTEST) AND SERVER)
     src/engine/client/serverbrowser_ping_cache.cpp
     src/engine/client/serverbrowser_ping_cache.h
     src/engine/client/sqlite.cpp
+    src/engine/client/terminal/terminal.cpp
+    src/engine/client/terminal/terminal.h
+    src/engine/client/terminal/terminal_cells.cpp
+    src/engine/client/terminal/terminal_cells.h
+    src/engine/client/terminal/terminal_input.cpp
+    src/engine/client/terminal/terminal_input.h
+    src/engine/client/terminal/unicode_width.cpp
+    src/engine/client/terminal/unicode_width.h
     src/game/client/components/censor.cpp
     src/game/client/components/censor.h
     # tidy-alphabetical-end

@@ -54,10 +54,14 @@ def rank_of(time, times):
 def solo_ranks(cur, map_name):
     # (Map, Time, Name) covers the ordering, so this reads the first rows of
     # the index and nothing else
-    cur.execute("SELECT Name, Time, Timestamp, GameID FROM record_race WHERE Map = %s ORDER BY Time LIMIT %s",
-        (map_name, args.candidates))
+    cur.execute("SELECT Name, Time, Timestamp, GameID FROM record_race WHERE Map = %s "
+        "AND Timestamp <= NOW() - INTERVAL %s DAY ORDER BY Time LIMIT %s",
+        (map_name, args.min_age_days, args.candidates))
     rows = cur.fetchall()
-    times = [row[1] for row in rows]
+    if not rows:
+        return []
+    cur.execute("SELECT Time FROM record_race WHERE Map = %s AND Time < %s", (map_name, rows[-1][1]))
+    times = [time for (time,) in cur.fetchall()]
     return [{"kind": "solo", "map": map_name, "names": [name], "time": str(time), "ts": epoch(timestamp),
         "uuid": game_id, "rank": rank_of(time, times)}
         for name, time, timestamp, game_id in rows if game_id]
@@ -67,10 +71,15 @@ def team_ranks(cur, map_name):
     # The rows of one team run share an ID, and all of them carry the same
     # time and game
     cur.execute("SELECT MIN(Time), MIN(Timestamp), MIN(GameID), GROUP_CONCAT(Name SEPARATOR 0x09) "
-        "FROM record_teamrace WHERE Map = %s GROUP BY ID ORDER BY MIN(Time) LIMIT %s",
-        (map_name, args.candidates))
+        "FROM record_teamrace WHERE Map = %s AND Timestamp <= NOW() - INTERVAL %s DAY "
+        "GROUP BY ID ORDER BY MIN(Time) LIMIT %s",
+        (map_name, args.min_age_days, args.candidates))
     rows = cur.fetchall()
-    times = [row[0] for row in rows]
+    if not rows:
+        return []
+    cur.execute("SELECT MIN(Time) FROM record_teamrace WHERE Map = %s AND Time < %s GROUP BY ID",
+        (map_name, rows[-1][0]))
+    times = [time for (time,) in cur.fetchall()]
     ranks = []
     for time, timestamp, game_id, names in rows:
         if isinstance(names, bytes):
@@ -162,17 +171,11 @@ def main():
         cur.execute("SELECT Map FROM record_maps ORDER BY Map")
         maps = [row[0] for row in cur.fetchall()]
 
-    cur.execute("SELECT UNIX_TIMESTAMP(NOW() - INTERVAL %s DAY)", (args.min_age_days,))
-    newest_ts = int(cur.fetchone()[0])
-
-    count = skipped = 0
+    count = 0
     aliases = {}
     for map_name in maps:
         # Team ranks first, they are the more interesting replays
         for entry in team_ranks(cur, map_name) + solo_ranks(cur, map_name):
-            if entry["ts"] > newest_ts:
-                skipped += 1
-                continue
             for name in entry["names"]:
                 if name not in aliases:
                     aliases[name] = old_names(cur, name)
@@ -181,8 +184,7 @@ def main():
                 entry["aliases"] = renamed
             print(json.dumps(entry, ensure_ascii=False))
             count += 1
-    print(f"{count} rank candidates over {len(maps)} maps, {skipped} skipped as younger than "
-        f"{args.min_age_days} days", file=sys.stderr)
+    print(f"{count} rank candidates over {len(maps)} maps", file=sys.stderr)
 
 
 if __name__ == "__main__":

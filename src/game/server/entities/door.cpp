@@ -67,7 +67,7 @@ void CDoor::Snap(int SnappingClient)
 		if(SnappingClient != SERVER_DEMO_CLIENT && (GameServer()->m_apPlayers[SnappingClient]->GetTeam() == TEAM_SPECTATORS || GameServer()->m_apPlayers[SnappingClient]->IsPaused()) && GameServer()->m_apPlayers[SnappingClient]->SpectatorId() != SPEC_FREEVIEW)
 			pChr = GameServer()->GetPlayerChar(GameServer()->m_apPlayers[SnappingClient]->SpectatorId());
 
-		if(pChr && pChr->Team() != TEAM_SUPER && pChr->IsAlive() && !Switchers().empty() && Switchers()[m_Number].m_aStatus[pChr->Team()])
+		if(pChr && pChr->Team() != GameServer()->TeamSuper() && pChr->IsAlive() && !Switchers().empty() && Switchers()[m_Number].m_vStatus[pChr->Team()])
 		{
 			From = m_To;
 		}
@@ -80,4 +80,10 @@ void CDoor::Snap(int SnappingClient)
 
 	GameServer()->SnapLaserObject(CSnapContext(SnappingClientVersion, Server()->IsSixup(SnappingClient), SnappingClient), GetId().value(),
 		m_Pos, From, StartTick, -1, LASERTYPE_DOOR, 0, m_Number);
+}
+
+void CDoor::SnapLine(vec2 *pFrom, vec2 *pTo)
+{
+	*pFrom = m_Pos;
+	*pTo = m_To;
 }

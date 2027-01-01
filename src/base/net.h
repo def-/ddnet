@@ -286,6 +286,19 @@ int net_socket_type(NETSOCKET sock);
 int net_set_non_blocking(NETSOCKET sock);
 
 /**
+ * Changes the size of the buffers that the operating system uses for packets that
+ * were received or that are going to be sent.
+ *
+ * @ingroup Network-General
+ *
+ * @param sock Socket whose buffers should be changed.
+ * @param bytes Size of each of the buffers.
+ *
+ * @return `true` on success, `false` if the operating system does not allow buffers of this size.
+ */
+bool net_set_buffer_size(NETSOCKET sock, int bytes);
+
+/**
  * Make a socket block on operations.
  *
  * @ingroup Network-General

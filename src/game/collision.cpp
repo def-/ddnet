@@ -14,7 +14,9 @@
 #include <game/layers.h>
 #include <game/mapitems.h>
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 
 vec2 ClampVel(int MoveRestriction, vec2 Vel)
 {
@@ -503,16 +505,18 @@ void CCollision::MovePoint(vec2 *pInoutPos, vec2 *pInoutVel, float Elasticity, i
 
 bool CCollision::TestBox(vec2 Pos, vec2 Size) const
 {
+	if(!m_pTiles)
+		return false;
+
 	Size *= 0.5f;
-	if(CheckPoint(Pos.x - Size.x, Pos.y - Size.y))
-		return true;
-	if(CheckPoint(Pos.x + Size.x, Pos.y - Size.y))
-		return true;
-	if(CheckPoint(Pos.x - Size.x, Pos.y + Size.y))
-		return true;
-	if(CheckPoint(Pos.x + Size.x, Pos.y + Size.y))
-		return true;
-	return false;
+	const int Left = std::clamp(round_to_int(Pos.x - Size.x) / 32, 0, m_Width - 1);
+	const int Right = std::clamp(round_to_int(Pos.x + Size.x) / 32, 0, m_Width - 1);
+	const int Top = std::clamp(round_to_int(Pos.y - Size.y) / 32, 0, m_Height - 1) * m_Width;
+	const int Bottom = std::clamp(round_to_int(Pos.y + Size.y) / 32, 0, m_Height - 1) * m_Width;
+	const auto IsSolidTile = [this](int Index) {
+		return m_pTiles[Index].m_Index == TILE_SOLID || m_pTiles[Index].m_Index == TILE_NOHOOK;
+	};
+	return IsSolidTile(Top + Left) || IsSolidTile(Top + Right) || IsSolidTile(Bottom + Left) || IsSolidTile(Bottom + Right);
 }
 
 bool CCollision::IsOnGround(vec2 Pos, float Size) const
@@ -942,6 +946,7 @@ std::vector<int> CCollision::GetMapIndices(vec2 PrevPos, vec2 Pos, unsigned MaxI
 	else
 	{
 		int LastIndex = 0;
+		int CheckedIndex = -1;
 		for(int i = 0; i < End; i++)
 		{
 			float a = i / d;
@@ -949,6 +954,9 @@ std::vector<int> CCollision::GetMapIndices(vec2 PrevPos, vec2 Pos, unsigned MaxI
 			int Nx = std::clamp((int)Tmp.x / 32, 0, m_Width - 1);
 			int Ny = std::clamp((int)Tmp.y / 32, 0, m_Height - 1);
 			int Index = Ny * m_Width + Nx;
+			if(Index == CheckedIndex)
+				continue;
+			CheckedIndex = Index;
 			if(TileExists(Index) && LastIndex != Index)
 			{
 				if(MaxIndices && vIndices.size() > MaxIndices)
@@ -1208,6 +1216,58 @@ int CCollision::IntersectNoLaserNoWalls(vec2 Pos0, vec2 Pos1, vec2 *pOutCollisio
 	return 0;
 }
 
+template<typename FIsBlocking>
+bool CCollision::IsBlocked(vec2 Pos0, vec2 Pos1, int NumPositions, float Length, std::array<int, 4> &aObstacles, FIsBlocking &&IsBlocking) const
+{
+	const auto &&TileAt = [&](int i) {
+		const vec2 Pos = mix(Pos0, Pos1, i / Length);
+		return ivec2(std::clamp(round_to_int(Pos.x) / 32, 0, m_Width - 1), std::clamp(round_to_int(Pos.y) / 32, 0, m_Height - 1));
+	};
+
+	for(const int Obstacle : aObstacles)
+	{
+		if(Obstacle < NumPositions && IsBlocking(TileAt(Obstacle)))
+			return true;
+	}
+
+	const vec2 Direction = (Pos1 - Pos0) / Length;
+	const auto &&PositionsToBorder = [](float Start, float Step, int Tile) {
+		return Step == 0.0f ? std::numeric_limits<float>::max() : ((Step > 0.0f ? Tile + 1 : Tile) * 32 - 0.5f - Start) / Step;
+	};
+	for(int i = 0; i < NumPositions; i++)
+	{
+		const ivec2 Tile = TileAt(i);
+		if(IsBlocking(Tile))
+		{
+			std::copy_backward(aObstacles.begin(), aObstacles.end() - 1, aObstacles.end());
+			aObstacles[0] = i + 8;
+			return true;
+		}
+		const float Last = std::min({NumPositions - 1.0f, PositionsToBorder(Pos0.x, Direction.x, Tile.x), PositionsToBorder(Pos0.y, Direction.y, Tile.y)});
+		if(Last > i && TileAt((int)Last) == Tile)
+			i = (int)Last;
+	}
+	return false;
+}
+
+bool CCollision::IsLineBlocked(vec2 Pos0, vec2 Pos1, std::array<int, 4> &aObstacles) const
+{
+	const int End(distance(Pos0, Pos1) + 1);
+	return IsBlocked(Pos0, Pos1, End + 1, End, aObstacles, [&](ivec2 Tile) {
+		const int Index = GetIndex(Tile.x, Tile.y);
+		return Index == TILE_SOLID || Index == TILE_NOHOOK;
+	});
+}
+
+bool CCollision::IsLaserBlocked(vec2 Pos0, vec2 Pos1, bool IgnoreWalls, std::array<int, 4> &aObstacles) const
+{
+	const float Distance = distance(Pos0, Pos1);
+	return IsBlocked(Pos0, Pos1, std::ceil(Distance), Distance, aObstacles, [&](ivec2 Tile) {
+		const int Index = GetIndex(Tile.x, Tile.y);
+		return Index == TILE_NOLASER || GetFrontIndex(Tile.x, Tile.y) == TILE_NOLASER || (!IgnoreWalls && (Index == TILE_SOLID || Index == TILE_NOHOOK));
+	});
+}
+
 int CCollision::IntersectAir(vec2 Pos0, vec2 Pos1, vec2 *pOutCollision, vec2 *pOutBeforeCollision) const
 {
 	float Distance = distance(Pos0, Pos1);
@@ -1291,6 +1351,13 @@ vec2 CCollision::TeleAllGet(int Number, size_t Offset)
 			return m_TeleOthers[Number][Offset];
 	}
 	return vec2(-1, -1);
+}
+
+const std::vector<vec2> &CCollision::TeleOuts(int Number) const
+{
+	static const std::vector<vec2> s_vNone;
+	const auto TeleOut = m_TeleOuts.find(Number);
+	return TeleOut == m_TeleOuts.end() ? s_vNone : TeleOut->second;
 }
 
 size_t CCollision::TeleAllSize(int Number)

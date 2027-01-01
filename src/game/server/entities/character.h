@@ -3,11 +3,16 @@
 #ifndef GAME_SERVER_ENTITIES_CHARACTER_H
 #define GAME_SERVER_ENTITIES_CHARACTER_H
 
+#include <base/dbg.h>
+
 #include <game/race_state.h>
 #include <game/server/entity.h>
+#include <game/server/event_mask.h>
 #include <game/server/save.h>
 
 #include <bitset>
+#include <span>
+#include <vector>
 
 class CPlayer;
 class CGameTeams;
@@ -32,6 +37,7 @@ class CCharacter : public CEntity
 
 	// need to use core
 	friend class CSaveTee;
+	friend class CSaveTeam;
 	friend class CSaveHotReloadTee;
 
 public:
@@ -44,10 +50,65 @@ public:
 	void Tick() override;
 	void TickDeferred() override;
 	void TickPaused() override;
+
+	class CMove
+	{
+	public:
+		vec2 m_StartPos;
+		vec2 m_StartVel;
+		vec2 m_NewPos;
+		bool m_StuckBefore;
+	};
+	CMove StartMove();
+	void MoveCore(CMove &Move, std::span<const int> Colliders);
+	void FinishMove(const CMove &Move);
+
+	class CTickEffects
+	{
+	public:
+		class CArea
+		{
+		public:
+			vec2 m_From;
+			vec2 m_To;
+			float m_Radius;
+			bool m_IsHook;
+			bool m_IsTarget;
+
+			bool Overlaps(const CArea &Other) const;
+		};
+
+		bool m_AffectsWorld = false;
+		bool m_AffectsTeam = false;
+		bool m_CanTeleport = false;
+		CArea m_aAreas[8];
+		int m_NumAreas = 0;
+
+		void Add(const CArea &Area)
+		{
+			dbg_assert(m_NumAreas < (int)std::size(m_aAreas), "Too many areas");
+			m_aAreas[m_NumAreas++] = Area;
+		}
+		void AddArea(vec2 From, vec2 To, float Radius) { Add({From, To, Radius, false, false}); }
+		void AddTarget(vec2 From, vec2 To, float Radius) { Add({From, To, Radius, false, true}); }
+		void AddHook(vec2 From, vec2 To, float Radius) { Add({From, To, Radius, true, false}); }
+	};
+	CTickEffects TickEffects();
+	bool HasTeleTileNear(vec2 From, vec2 To);
+	std::vector<vec2> TeleportTargets();
+	static constexpr float CollisionRadius() { return CCharacterCore::PhysicalSize() * 1.25f; }
+	static bool IsLocalTile(const CCollision &Collision, int Index, CCharacter *pCharacter);
+	bool HasLocalStart();
+	bool TouchesOnlyLocalTiles();
+	static constexpr int SOUND_COREEVENTS = COREEVENT_GROUND_JUMP | COREEVENT_HOOK_ATTACH_PLAYER | COREEVENT_HOOK_ATTACH_GROUND | COREEVENT_HOOK_HIT_NOHOOK;
+	void CreateCoreEventSounds();
 	void Snap(int SnappingClient) override;
 	void SwapClients(int Client1, int Client2) override;
 
 	void PostGlobalSnap();
+
+	void WriteForOthers(CNetObj_Character *pCharacter, CNetObj_DDNetCharacter *pDDNetCharacter);
+	int ActiveWeaponAmmo() const;
 
 	bool CanSnapCharacter(int SnappingClient);
 	bool IsSnappingCharacterInView(int SnappingClientId);
@@ -77,9 +138,11 @@ public:
 
 	void OnPredictedInput(const CNetObj_PlayerInput *pNewInput);
 	void OnDirectInput(const CNetObj_PlayerInput *pNewInput);
+	bool IsInputLocal(const CNetObj_PlayerInput *pNewInput) const;
 	void ReleaseHook();
 	void ResetHook();
 	void ResetInput();
+	bool CouldFire(const CNetObj_PlayerInput &PrevInput, const CNetObj_PlayerInput &Input) const;
 	void FireWeapon();
 
 	void Die(int Killer, int Weapon, bool SendKillMsg = true);
@@ -108,7 +171,7 @@ public:
 	bool IsPaused() const { return m_Paused; }
 	CPlayer *GetPlayer() { return m_pPlayer; }
 	const CPlayer *GetPlayer() const { return m_pPlayer; }
-	CClientMask TeamMask();
+	CEventMask TeamMask();
 
 	void SetPosition(const vec2 &Position);
 	void Move(vec2 RelPos);
@@ -129,7 +192,7 @@ private:
 	int m_NeededFaketuning;
 
 	// weapon info
-	std::bitset<MAX_CLIENTS> m_NinjaHitClients;
+	std::bitset<SERVER_MAX_CLIENTS> m_NinjaHitClients;
 
 	int m_LastWeapon;
 	int m_QueuedWeapon;
@@ -163,6 +226,7 @@ private:
 	int m_Health;
 	int m_Armor;
 	int m_TriggeredEvents7;
+	int m_LastTriggeredEvents7 = 0;
 
 	// the player core for the physics
 	CCharacterCore m_Core;
@@ -170,12 +234,14 @@ private:
 
 	// info for dead reckoning
 	int m_ReckoningTick; // tick that we are performing dead reckoning From
-	CCharacterCore m_SendCore; // core that we should send
+	CNetObj_CharacterCore m_SendCore; // core that we should send
 	CCharacterCore m_ReckoningCore; // the dead reckoning core
 
 	// DDRace
 
 	void SnapCharacter(int SnappingClient, int MapId);
+	bool HasNinjaJetpackGraphic() const;
+	CNetObj_DDNetCharacter DDNetCharacterItem();
 	static bool IsSwitchActiveCb(unsigned char Number, void *pUser);
 	void SetTimeCheckpoint(int TimeCheckpoint);
 	void HandleTiles(int Index);
@@ -218,6 +284,7 @@ public:
 	ERaceState m_DDRaceState;
 	int Team();
 	bool CanCollide(int ClientId) override;
+	bool CanInteract(int ClientId);
 	bool SameTeam(int ClientId);
 	void StopRecording();
 	bool m_NinjaJetpack;
@@ -251,6 +318,8 @@ public:
 	int m_StrongWeakId;
 
 	int m_SpawnTick;
+	int m_PlacedTick;
+	bool m_HadCollision = false;
 	int m_WeaponChangeTick;
 
 	// Setters/Getters because i don't want to modify vanilla vars access modifiers
@@ -259,6 +328,7 @@ public:
 	int GetActiveWeapon() const { return m_Core.m_ActiveWeapon; }
 	void SetActiveWeapon(int ActiveWeap) { m_Core.m_ActiveWeapon = ActiveWeap; }
 	void SetLastAction(int LastAction) { m_LastAction = LastAction; }
+	int GetHealth() const { return m_Health; }
 	int GetArmor() const { return m_Armor; }
 	void SetArmor(int Armor) { m_Armor = Armor; }
 	CCharacterCore GetCore() { return m_Core; }

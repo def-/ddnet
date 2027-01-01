@@ -48,7 +48,7 @@ void IGameController::DoActivityCheck()
 	if(g_Config.m_SvInactiveKickTime == 0)
 		return;
 
-	for(int i = 0; i < MAX_CLIENTS; ++i)
+	for(int i = 0; i < Server()->MaxClients(); ++i)
 	{
 		if(GameServer()->m_apPlayers[i] && GameServer()->m_apPlayers[i]->GetTeam() != TEAM_SPECTATORS && !Server()->IsRconAuthed(i))
 		{
@@ -66,7 +66,7 @@ void IGameController::DoActivityCheck()
 				{
 					// move player to spectator if the reserved slots aren't filled yet, kick them otherwise
 					int Spectators = 0;
-					for(auto &pPlayer : GameServer()->m_apPlayers)
+					for(CPlayer *pPlayer : GameServer()->Players())
 						if(pPlayer && pPlayer->GetTeam() == TEAM_SPECTATORS)
 							++Spectators;
 					if(Spectators >= g_Config.m_SvSpectatorSlots)
@@ -86,8 +86,41 @@ void IGameController::DoActivityCheck()
 	}
 }
 
+std::span<const vec2> IGameController::SpawnPoints(ESpawnType SpawnType, bool PlayerCollision)
+{
+	const std::vector<vec2> &vSpawnPoints = m_avSpawnPoints[SpawnType];
+	if(!GameServer()->m_World.HasManyCharacters() || vSpawnPoints.empty())
+		return vSpawnPoints;
+
+	constexpr size_t MaxChecks = 32;
+	const size_t NumChecks = PlayerCollision ? std::min(vSpawnPoints.size(), MaxChecks) : 1;
+	const size_t Start = PlayerCollision ? m_NextSpawnPoint++ : 0;
+	const vec2 *pEmptiest = nullptr;
+	size_t MinCharacters = 0;
+	for(size_t i = 0; i < NumChecks; i++)
+	{
+		const vec2 *pSpawnPoint = &vSpawnPoints[(Start + i * (vSpawnPoints.size() / NumChecks)) % vSpawnPoints.size()];
+		const size_t NumCharacters = GameServer()->m_World.NumCharactersNear(*pSpawnPoint);
+		if(!pEmptiest || NumCharacters < MinCharacters)
+		{
+			pEmptiest = pSpawnPoint;
+			MinCharacters = NumCharacters;
+		}
+	}
+	return {pEmptiest, 1};
+}
+
+void IGameController::AddSpawnPositions(std::vector<vec2> &vPositions) const
+{
+	for(const std::vector<vec2> &vSpawnPoints : m_avSpawnPoints)
+		vPositions.insert(vPositions.end(), vSpawnPoints.begin(), vSpawnPoints.end());
+}
+
 float IGameController::EvaluateSpawnPos(CSpawnEval *pEval, vec2 Pos, int ClientId)
 {
+	if(GameServer()->m_World.HasManyCharacters())
+		return GameServer()->m_World.NumCharactersNear(Pos);
+
 	float Score = 0.0f;
 	CGameWorld::CEntityIterator Iterator(&GameServer()->m_World, CGameWorld::ENTTYPE_CHARACTER);
 	while(CCharacter *pC = static_cast<CCharacter *>(Iterator.Next()))
@@ -116,15 +149,19 @@ void IGameController::EvaluateSpawnType(CSpawnEval *pEval, ESpawnType SpawnType,
 	if(!PlayerCollision && pEval->m_Got)
 		return;
 
+	const std::span<const vec2> SpawnPointsToCheck = SpawnPoints(SpawnType, PlayerCollision);
 	// j == 0: Find an empty slot, j == 1: Take any slot if no empty one found
 	for(int j = 0; j < 2; j++)
 	{
 		// get spawn point
-		for(const vec2 &SpawnPoint : m_avSpawnPoints[SpawnType])
+		for(const vec2 &SpawnPoint : SpawnPointsToCheck)
 		{
 			vec2 P = SpawnPoint;
 			if(j == 0)
 			{
+				if(GameServer()->m_World.HasManyCharacters() && GameServer()->m_World.NumCharactersNear(SpawnPoint) >= MAX_CLIENTS)
+					continue;
+
 				// check if the position is occupado
 				CEntity *apEnts[MAX_CLIENTS];
 				int Num = GameServer()->m_World.FindEntities(SpawnPoint, 64, apEnts, MAX_CLIENTS, CGameWorld::ENTTYPE_CHARACTER);
@@ -423,7 +460,7 @@ void IGameController::OnPlayerDisconnect(class CPlayer *pPlayer, const char *pRe
 			str_format(aBuf, sizeof(aBuf), "'%s' has left the game (%s)", Server()->ClientName(ClientId), pReason);
 		else
 			str_format(aBuf, sizeof(aBuf), "'%s' has left the game", Server()->ClientName(ClientId));
-		GameServer()->SendChat(-1, TEAM_ALL, aBuf, -1);
+		GameServer()->SendChatAbout(ClientId, aBuf);
 
 		str_format(aBuf, sizeof(aBuf), "leave player='%d:%s'", ClientId, Server()->ClientName(ClientId));
 		GameServer()->Console()->Print(IConsole::OUTPUT_LEVEL_STANDARD, "game", aBuf);
@@ -499,7 +536,7 @@ void IGameController::ChangeMap(const char *pToMap)
 
 void IGameController::OnReset()
 {
-	for(auto &pPlayer : GameServer()->m_apPlayers)
+	for(CPlayer *pPlayer : GameServer()->Players())
 		if(pPlayer)
 			pPlayer->Respawn();
 }
@@ -561,7 +598,7 @@ void IGameController::Tick()
 		{
 			m_CurrentRecord = m_pLoadBestTimeResult->m_CurrentRecord;
 
-			for(int i = 0; i < MAX_CLIENTS; i++)
+			for(int i = 0; i < Server()->MaxClients(); i++)
 			{
 				if(GameServer()->m_apPlayers[i] && GameServer()->m_apPlayers[i]->GetClientVersion() >= VERSION_DDRACE)
 				{
@@ -707,8 +744,11 @@ bool IGameController::CanJoinTeam(int Team, int NotThisId, char *pErrorReason, i
 	if(Team == TEAM_SPECTATORS || (pPlayer && pPlayer->GetTeam() != TEAM_SPECTATORS))
 		return true;
 
+	if(g_Config.m_SvSpectatorSlots == 0)
+		return true;
+
 	int aNumplayers[2] = {0, 0};
-	for(int i = 0; i < MAX_CLIENTS; i++)
+	for(int i = 0; i < Server()->MaxClients(); i++)
 	{
 		if(GameServer()->m_apPlayers[i] && i != NotThisId)
 		{
@@ -725,10 +765,10 @@ bool IGameController::CanJoinTeam(int Team, int NotThisId, char *pErrorReason, i
 	return false;
 }
 
-CClientMask IGameController::GetMaskForPlayerWorldEvent(int Asker, int ExceptId)
+CEventMask IGameController::GetMaskForPlayerWorldEvent(int Asker, int ExceptId)
 {
 	if(Asker == -1)
-		return CClientMask().set().reset(ExceptId);
+		return CEventMask::AllExcept(ExceptId);
 
 	return Teams().TeamMask(GameServer()->GetDDRaceTeam(Asker), ExceptId, Asker);
 }
@@ -748,7 +788,7 @@ void IGameController::DoTeamChange(CPlayer *pPlayer, int Team, bool DoChatMsg)
 	if(DoChatMsg)
 	{
 		str_format(aBuf, sizeof(aBuf), "'%s' joined the %s", Server()->ClientName(ClientId), GameServer()->m_pController->GetTeamName(Team));
-		GameServer()->SendChat(-1, TEAM_ALL, aBuf);
+		GameServer()->SendChatAbout(ClientId, aBuf);
 	}
 
 	str_format(aBuf, sizeof(aBuf), "team_join player='%d:%s' m_Team=%d", ClientId, Server()->ClientName(ClientId), Team);

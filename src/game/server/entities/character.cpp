@@ -27,7 +27,7 @@
 
 #include <limits>
 
-MACRO_ALLOC_POOL_ID_IMPL(CCharacter, MAX_CLIENTS)
+MACRO_ALLOC_POOL_ID_IMPL(CCharacter, SERVER_MAX_CLIENTS)
 
 // Character, "physical" player's part
 CCharacter::CCharacter(CGameWorld *pWorld, CNetObj_PlayerInput LastInput) :
@@ -53,12 +53,16 @@ CCharacter::CCharacter(CGameWorld *pWorld, CNetObj_PlayerInput LastInput) :
 		CurrentTimeCp = 0.0f;
 	}
 
-	for(auto &Id : m_aUntranslatedId)
-		Id = Server()->SnapNewId();
+	if(!Server()->HasManyClients())
+	{
+		for(auto &Id : m_aUntranslatedId)
+			Id = Server()->SnapNewId();
+	}
 }
 
 CCharacter::~CCharacter()
 {
+	GameWorld()->RemoveEntity(this);
 	for(auto Id : m_aUntranslatedId)
 		if(Id)
 			Server()->SnapFreeId(*Id);
@@ -90,6 +94,7 @@ bool CCharacter::Spawn(CPlayer *pPlayer, vec2 Pos)
 	m_LatestPrevPrevInput.m_TargetY = -1;
 	m_NumInputs = 0;
 	m_SpawnTick = Server()->Tick();
+	m_PlacedTick = Server()->Tick();
 	m_WeaponChangeTick = Server()->Tick();
 	Antibot()->OnSpawn(m_pPlayer->GetCid());
 
@@ -100,10 +105,11 @@ bool CCharacter::Spawn(CPlayer *pPlayer, vec2 Pos)
 	m_Core.m_Id = m_pPlayer->GetCid();
 	int TuneZone = Collision()->IsTune(Collision()->GetMapIndex(Pos));
 	m_Core.m_Tuning = TuningList()[TuneZone];
-	GameServer()->m_World.m_Core.m_apCharacters[m_pPlayer->GetCid()] = &m_Core;
+	m_Core.SetTeamsCore(&GameServer()->m_pController->Teams().m_Core);
+	GameServer()->m_World.m_Core.SetCharacter(m_pPlayer->GetCid(), &m_Core);
 
 	m_ReckoningTick = 0;
-	m_SendCore = CCharacterCore();
+	m_SendCore = {};
 	m_ReckoningCore = CCharacterCore();
 
 	GameServer()->m_World.InsertEntity(this);
@@ -149,7 +155,7 @@ bool CCharacter::Spawn(CPlayer *pPlayer, vec2 Pos)
 
 void CCharacter::Destroy()
 {
-	GameServer()->m_World.m_Core.m_apCharacters[m_pPlayer->GetCid()] = nullptr;
+	GameServer()->m_World.m_Core.SetCharacter(m_pPlayer->GetCid(), nullptr);
 	m_Alive = false;
 	SetSolo(false);
 }
@@ -187,6 +193,7 @@ void CCharacter::SetSolo(bool Solo)
 {
 	m_Core.m_Solo = Solo;
 	Teams()->m_Core.SetSolo(m_pPlayer->GetCid(), Solo);
+	GameWorld()->UpdateCharacter(m_pPlayer->GetCid());
 }
 
 void CCharacter::SetSuper(bool Super)
@@ -201,7 +208,7 @@ void CCharacter::SetSuper(bool Super)
 	{
 		m_TeamBeforeSuper = Team();
 		char aError[512];
-		if(!Teams()->SetCharacterTeam(GetPlayer()->GetCid(), TEAM_SUPER, aError, sizeof(aError)))
+		if(!Teams()->SetCharacterTeam(GetPlayer()->GetCid(), GameServer()->TeamSuper(), aError, sizeof(aError)))
 			log_error("character", "failed to set super: %s", aError);
 		m_DDRaceState = ERaceState::CHEATED;
 	}
@@ -209,6 +216,7 @@ void CCharacter::SetSuper(bool Super)
 	{
 		Teams()->SetForceCharacterTeam(GetPlayer()->GetCid(), m_TeamBeforeSuper);
 	}
+	GameWorld()->UpdateCharacter(m_pPlayer->GetCid());
 }
 
 void CCharacter::SetInvincible(bool Invincible)
@@ -327,7 +335,7 @@ void CCharacter::HandleNinja()
 
 	if(NinjaTime % Server()->TickSpeed() == 0 && NinjaTime / Server()->TickSpeed() <= 5)
 	{
-		GameServer()->CreateDamageInd(m_Pos, 0, NinjaTime / Server()->TickSpeed(), TeamMask() & GameServer()->ClientsMaskExcludeClientVersionAndHigher(VERSION_DDNET_NEW_HUD));
+		GameServer()->CreateDamageInd(m_Pos, 0, NinjaTime / Server()->TickSpeed(), TeamMask().ExcludeClientVersionAndHigher(VERSION_DDNET_NEW_HUD));
 	}
 
 	GameServer()->m_pController->SetArmorProgress(this, NinjaTime);
@@ -359,17 +367,14 @@ void CCharacter::HandleNinja()
 
 		// check if we Hit anything along the way
 		{
-			CEntity *apEnts[MAX_CLIENTS];
 			float Radius = GetProximityRadius() * 2.0f;
-			int Num = GameServer()->m_World.FindEntities(OldPos, Radius, apEnts, MAX_CLIENTS, CGameWorld::ENTTYPE_CHARACTER);
 
 			// check that we're not in solo part
 			if(Teams()->m_Core.GetSolo(m_pPlayer->GetCid()))
 				return;
 
-			for(int i = 0; i < Num; ++i)
+			for(CCharacter *pChr : GameServer()->m_World.CharactersInRange(OldPos, Radius, m_pPlayer->GetCid()))
 			{
-				auto *pChr = static_cast<CCharacter *>(apEnts[i]);
 				if(pChr == this)
 					continue;
 
@@ -463,6 +468,17 @@ void CCharacter::HandleWeaponSwitch()
 	DoWeaponSwitch();
 }
 
+bool CCharacter::CouldFire(const CNetObj_PlayerInput &PrevInput, const CNetObj_PlayerInput &Input) const
+{
+	if(m_ReloadTimer != 0)
+		return false;
+	if(CountInput(PrevInput.m_Fire, Input.m_Fire).m_Presses)
+		return true;
+
+	const bool IsManual = m_Core.m_ActiveWeapon == WEAPON_HAMMER || (m_Core.m_ActiveWeapon == WEAPON_GUN && !m_Core.m_Jetpack);
+	return (Input.m_Fire & 1) && (!IsManual || m_QueuedWeapon != -1 || m_FreezeTime > 0 || m_FrozenLastTick);
+}
+
 void CCharacter::FireWeapon()
 {
 	if(m_ReloadTimer != 0)
@@ -531,15 +547,9 @@ void CCharacter::FireWeapon()
 		if(m_Core.m_HammerHitDisabled)
 			break;
 
-		CEntity *apEnts[MAX_CLIENTS];
 		int Hits = 0;
-		int Num = GameServer()->m_World.FindEntities(ProjStartPos, GetProximityRadius() * 0.5f, apEnts,
-			MAX_CLIENTS, CGameWorld::ENTTYPE_CHARACTER);
-
-		for(int i = 0; i < Num; ++i)
+		for(CCharacter *pTarget : GameServer()->m_World.CharactersInRange(ProjStartPos, GetProximityRadius() * 0.5f, m_pPlayer->GetCid()))
 		{
-			auto *pTarget = static_cast<CCharacter *>(apEnts[i]);
-
 			if((pTarget == this || (pTarget->IsAlive() && !CanCollide(pTarget->GetPlayer()->GetCid()))))
 				continue;
 
@@ -791,6 +801,15 @@ void CCharacter::OnDirectInput(const CNetObj_PlayerInput *pNewInput)
 	mem_copy(&m_LatestPrevInput, &m_LatestInput, sizeof(m_LatestInput));
 }
 
+bool CCharacter::IsInputLocal(const CNetObj_PlayerInput *pNewInput) const
+{
+	return m_QueuedWeapon == -1 &&
+	       (!pNewInput->m_WantedWeapon || m_Input.m_WantedWeapon - 1 == m_Core.m_ActiveWeapon) &&
+	       CountInput(m_LatestInput.m_NextWeapon, pNewInput->m_NextWeapon).m_Presses == 0 &&
+	       CountInput(m_LatestInput.m_PrevWeapon, pNewInput->m_PrevWeapon).m_Presses == 0 &&
+	       !CouldFire(m_LatestInput, *pNewInput);
+}
+
 void CCharacter::ReleaseHook()
 {
 	m_Core.SetHookedPlayer(-1);
@@ -870,7 +889,7 @@ void CCharacter::Tick()
 	if(m_Core.m_TriggeredEvents & COREEVENT_HOOK_ATTACH_PLAYER)
 	{
 		const int HookedPlayer = m_Core.HookedPlayer();
-		if(HookedPlayer != -1 && GameServer()->m_apPlayers[HookedPlayer]->GetTeam() != TEAM_SPECTATORS)
+		if(HookedPlayer != -1 && Antibot()->IsClientSupported(HookedPlayer) && GameServer()->m_apPlayers[HookedPlayer]->GetTeam() != TEAM_SPECTATORS)
 		{
 			Antibot()->OnHookAttach(m_pPlayer->GetCid(), true);
 		}
@@ -882,9 +901,181 @@ void CCharacter::Tick()
 	m_PrevPos = m_Core.m_Pos;
 }
 
+bool CCharacter::CTickEffects::CArea::Overlaps(const CArea &Other) const
+{
+	const auto &&IsClose = [&](float From, float To, float OtherFrom, float OtherTo) {
+		const float Margin = m_Radius + Other.m_Radius + 2.0f + CPositionGrid::RoundingMargin(vec2(From, To), vec2(OtherFrom, OtherTo));
+		return !(std::min(From, To) > std::max(OtherFrom, OtherTo) + Margin || std::max(From, To) < std::min(OtherFrom, OtherTo) - Margin);
+	};
+	return IsClose(m_From.x, m_To.x, Other.m_From.x, Other.m_To.x) && IsClose(m_From.y, m_To.y, Other.m_From.y, Other.m_To.y);
+}
+
+CCharacter::CTickEffects CCharacter::TickEffects()
+{
+	CTickEffects Effects;
+	const int TuneZone = Collision()->IsTune(Collision()->GetMapIndex(m_Pos));
+	const CTuningParams &Tuning = TuningList()[TuneZone];
+
+	const bool HasTimeBroadcast = m_pPlayer->m_TimerType == CPlayer::TIMERTYPE_BROADCAST || m_pPlayer->m_TimerType == CPlayer::TIMERTYPE_GAMETIMER_AND_BROADCAST;
+	const bool HasCheckpointBroadcast = m_LastTimeCpBroadcasted != m_LastTimeCp && m_pPlayer->GetClientVersion() == VERSION_VANILLA;
+	Effects.m_AffectsWorld = Antibot()->IsClientSupported(m_pPlayer->GetCid()) ||
+				 m_Core.m_Super ||
+				 (m_QueuedWeapon != -1 && m_ReloadTimer == 0) ||
+				 TuneZone != m_TuneZone ||
+				 HasTimeBroadcast ||
+				 HasCheckpointBroadcast ||
+				 (m_FreezeTime > 0 && m_FreezeTime % Server()->TickSpeed() == Server()->TickSpeed() - 1);
+
+	const bool IsNinja = m_Core.m_ActiveWeapon == WEAPON_NINJA;
+	const float NinjaRadius = std::max(GetProximityRadius() * 3.0f, g_pData->m_Weapons.m_Ninja.m_Velocity + CollisionRadius());
+	if(m_StartTime > Server()->Tick() || m_Pos != m_Core.m_Pos || !TouchesOnlyLocalTiles())
+	{
+		Effects.m_AffectsWorld = true;
+		Effects.m_AffectsTeam = true;
+		Effects.m_CanTeleport = Collision()->TeleLayer() != nullptr && !m_Core.m_Super && !m_Core.m_Invincible;
+		Effects.AddTarget(m_Pos, m_Pos, CollisionRadius());
+		if(m_Pos != m_Core.m_Pos)
+			Effects.AddTarget(m_Core.m_Pos, m_Core.m_Pos, IsNinja ? NinjaRadius : CollisionRadius());
+	}
+	if(m_TeleGunTeleport)
+	{
+		Effects.m_AffectsWorld = true;
+		Effects.AddTarget(m_Pos, m_Pos, CollisionRadius());
+		Effects.AddTarget(m_TeleGunPos, m_TeleGunPos, CollisionRadius());
+	}
+	if(IsNinja)
+	{
+		Effects.m_AffectsWorld = true;
+		Effects.AddTarget(m_Pos, m_Pos, NinjaRadius);
+	}
+
+	const bool LaunchesHook = m_Core.m_HookState == HOOK_IDLE && m_SavedInput.m_Hook;
+	if(m_Core.m_HookState == HOOK_FLYING || LaunchesHook)
+	{
+		const vec2 Direction = LaunchesHook ? normalize(vec2(m_SavedInput.m_TargetX, m_SavedInput.m_TargetY)) : m_Core.m_HookDir;
+		const vec2 From = LaunchesHook ? m_Core.m_Pos + Direction * CCharacterCore::PhysicalSize() * 1.5f : m_Core.m_HookPos;
+		const vec2 Base = m_Core.m_NewHook ? m_Core.m_HookTeleBase : m_Core.m_Pos;
+		vec2 To = From + Direction * Tuning.m_HookFireSpeed;
+		if(distance(Base, To) > Tuning.m_HookLength)
+			To = Base + normalize(To - Base) * Tuning.m_HookLength;
+		Effects.AddHook(From, To, CCharacterCore::PhysicalSize() + 2.0f);
+		if(Collision()->HasHookTeleIns() && HasTeleTileNear(From, To))
+			Effects.m_AffectsWorld = true;
+	}
+
+	// weapons
+	if(CouldFire(m_LatestPrevInput, m_LatestInput))
+	{
+		Effects.m_AffectsWorld = true;
+		const auto &&CanUse = [&](int Weapon) { return m_Core.m_ActiveWeapon == Weapon || m_QueuedWeapon == Weapon || (IsNinja && m_LastWeapon == Weapon); };
+		const vec2 Direction = normalize(vec2(m_LatestInput.m_TargetX, m_LatestInput.m_TargetY));
+		if(CanUse(WEAPON_HAMMER))
+		{
+			const vec2 HammerPos = m_Pos + Direction * GetProximityRadius() * 0.75f;
+			Effects.AddArea(HammerPos, HammerPos, GetProximityRadius() * 1.5f);
+		}
+		if(CanUse(WEAPON_SHOTGUN) || CanUse(WEAPON_LASER))
+		{
+			const vec2 To = m_Pos + Direction * Tuning.m_LaserReach;
+			if(m_Core.m_HasTelegunLaser)
+				Effects.AddTarget(m_Pos, To, CollisionRadius() + 64.0f);
+			else
+				Effects.AddArea(m_Pos, To, GetProximityRadius());
+		}
+	}
+	return Effects;
+}
+
+bool CCharacter::HasTeleTileNear(vec2 From, vec2 To)
+{
+	const int Width = Collision()->GetWidth();
+	const int Index1 = Collision()->GetPureMapIndex(From);
+	const int Index2 = Collision()->GetPureMapIndex(To);
+	const auto [MinX, MaxX] = std::minmax({Index1 % Width, Index2 % Width});
+	const auto [MinY, MaxY] = std::minmax({Index1 / Width, Index2 / Width});
+	for(int y = std::max(MinY - 1, 0); y <= std::min(MaxY + 1, Collision()->GetHeight() - 1); y++)
+	{
+		for(int x = std::max(MinX - 1, 0); x <= std::min(MaxX + 1, Width - 1); x++)
+		{
+			if(Collision()->TeleLayer()[y * Width + x].m_Type)
+				return true;
+		}
+	}
+	return false;
+}
+
+std::vector<vec2> CCharacter::TeleportTargets()
+{
+	std::vector<vec2> vTargets;
+	const auto &&AddTargets = [&](const std::vector<vec2> &vPositions) {
+		vTargets.insert(vTargets.end(), vPositions.begin(), vPositions.end());
+	};
+	std::vector<int> vIndices = Collision()->GetMapIndices(m_PrevPos, m_Pos);
+	vIndices.push_back(Collision()->GetMapIndex(m_Pos));
+	bool UsesCheckpoint = false;
+	for(const int Index : vIndices)
+	{
+		if(const int Number = Collision()->IsTeleport(Index))
+			AddTargets(Collision()->TeleOuts(Number - 1));
+		if(const int Number = Collision()->IsEvilTeleport(Index))
+			AddTargets(Collision()->TeleOuts(Number - 1));
+		UsesCheckpoint |= Collision()->IsCheckTeleport(Index) || Collision()->IsCheckEvilTeleport(Index);
+	}
+	if(UsesCheckpoint)
+	{
+		for(int Number = 0; Number < 255; Number++)
+			AddTargets(Collision()->TeleCheckOuts(Number));
+		GameServer()->m_pController->AddSpawnPositions(vTargets);
+	}
+	return vTargets;
+}
+
 void CCharacter::TickDeferred()
 {
+	CMove Move = StartMove();
+	MoveCore(Move, m_Core.FindColliders(Move.m_NewPos));
+	FinishMove(Move);
+	CreateCoreEventSounds();
+}
+
+CCharacter::CMove CCharacter::StartMove()
+{
+	const bool HasCollision = m_Core.HasCollision();
+	if(m_Core.m_Pos != m_Pos || (HasCollision && !m_HadCollision))
+		m_PlacedTick = Server()->Tick();
+	m_HadCollision = HasCollision;
+
+	CMove Move;
+	//lastsentcore
+	Move.m_StartPos = m_Core.m_Pos;
+	Move.m_StartVel = m_Core.m_Vel;
+	Move.m_StuckBefore = Collision()->TestBox(m_Core.m_Pos, CCharacterCore::PhysicalSizeVec2());
+
+	m_Core.m_Id = m_pPlayer->GetCid();
+	Move.m_NewPos = m_Core.MoveInMap();
+	return Move;
+}
+
+void CCharacter::MoveCore(CMove &Move, std::span<const int> Colliders)
+{
+	if(!Colliders.empty())
+	{
+		m_Core.MoveCollision(Move.m_NewPos, Colliders);
+		Move.m_NewPos = m_Core.m_Pos;
+	}
+	m_Core.m_Pos = Move.m_NewPos;
+	m_Core.Quantize();
+}
+
+void CCharacter::FinishMove(const CMove &Move)
+{
+	// only allow dead reckoning for a top of 3 seconds
+	const int MaxReckoningTicks = Server()->TickSpeed() * 3 - (Server()->HasManyClients() ? CPlayerSnapCache::MAX_CHARACTER_TICKS : 0);
+	const bool ReplaceReckoning = m_Core.m_Reset || m_ReckoningTick + MaxReckoningTicks < Server()->Tick() ||
+				      m_ReckoningCore.m_Direction != m_Core.m_Direction || m_ReckoningCore.m_Angle != m_Core.m_Angle;
+
 	// advance the dummy
+	if(!ReplaceReckoning)
 	{
 		CWorldCore TempWorld;
 		m_ReckoningCore.Init(&TempWorld, Collision(), &Teams()->m_Core);
@@ -895,19 +1086,11 @@ void CCharacter::TickDeferred()
 		m_ReckoningCore.Quantize();
 	}
 
-	//lastsentcore
-	vec2 StartPos = m_Core.m_Pos;
-	vec2 StartVel = m_Core.m_Vel;
-	bool StuckBefore = Collision()->TestBox(m_Core.m_Pos, CCharacterCore::PhysicalSizeVec2());
-
-	m_Core.m_Id = m_pPlayer->GetCid();
-	m_Core.Move();
-	bool StuckAfterMove = Collision()->TestBox(m_Core.m_Pos, CCharacterCore::PhysicalSizeVec2());
-	m_Core.Quantize();
+	bool StuckAfterMove = Collision()->TestBox(Move.m_NewPos, CCharacterCore::PhysicalSizeVec2());
 	bool StuckAfterQuant = Collision()->TestBox(m_Core.m_Pos, CCharacterCore::PhysicalSizeVec2());
 	m_Pos = m_Core.m_Pos;
 
-	if(!StuckBefore && (StuckAfterMove || StuckAfterQuant))
+	if(!Move.m_StuckBefore && (StuckAfterMove || StuckAfterQuant))
 	{
 		// Hackish solution to get rid of strict-aliasing warning
 		union
@@ -916,50 +1099,30 @@ void CCharacter::TickDeferred()
 			unsigned u;
 		} StartPosX, StartPosY, StartVelX, StartVelY;
 
-		StartPosX.f = StartPos.x;
-		StartPosY.f = StartPos.y;
-		StartVelX.f = StartVel.x;
-		StartVelY.f = StartVel.y;
+		StartPosX.f = Move.m_StartPos.x;
+		StartPosY.f = Move.m_StartPos.y;
+		StartVelX.f = Move.m_StartVel.x;
+		StartVelY.f = Move.m_StartVel.y;
 
 		char aBuf[256];
 		str_format(aBuf, sizeof(aBuf), "STUCK!!! %d %d %d %f %f %f %f %x %x %x %x",
-			StuckBefore,
+			Move.m_StuckBefore,
 			StuckAfterMove,
 			StuckAfterQuant,
-			StartPos.x, StartPos.y,
-			StartVel.x, StartVel.y,
+			Move.m_StartPos.x, Move.m_StartPos.y,
+			Move.m_StartVel.x, Move.m_StartVel.y,
 			StartPosX.u, StartPosY.u,
 			StartVelX.u, StartVelY.u);
 		GameServer()->Console()->Print(IConsole::OUTPUT_LEVEL_DEBUG, "game", aBuf);
 	}
 
+	if(Server()->HasManyClients())
+	{
+		m_LastTriggeredEvents7 = m_TriggeredEvents7;
+		m_TriggeredEvents7 = 0;
+	}
 	{
 		int Events = m_Core.m_TriggeredEvents;
-		int CID = m_pPlayer->GetCid();
-
-		const int SoundEvents = COREEVENT_GROUND_JUMP | COREEVENT_HOOK_ATTACH_PLAYER |
-					COREEVENT_HOOK_ATTACH_GROUND | COREEVENT_HOOK_HIT_NOHOOK;
-		if(Events & SoundEvents)
-		{
-			// Some sounds are triggered client-side for the acting player (or for all players on Sixup)
-			// so we need to avoid duplicating them
-			CClientMask TeamMaskExceptSelfAndSixup = Teams()->TeamMask(Team(), CID, CID, CGameContext::FLAG_SIX);
-			// Some are triggered client-side but only on Sixup
-			CClientMask TeamMaskExceptSixup = Teams()->TeamMask(Team(), -1, CID, CGameContext::FLAG_SIX);
-
-			if(Events & COREEVENT_GROUND_JUMP)
-				GameServer()->CreateSound(m_Pos, SOUND_PLAYER_JUMP, TeamMaskExceptSelfAndSixup);
-
-			if(Events & COREEVENT_HOOK_ATTACH_PLAYER)
-				GameServer()->CreateSound(m_Pos, SOUND_HOOK_ATTACH_PLAYER, TeamMaskExceptSixup);
-
-			if(Events & COREEVENT_HOOK_ATTACH_GROUND)
-				GameServer()->CreateSound(m_Pos, SOUND_HOOK_ATTACH_GROUND, TeamMaskExceptSelfAndSixup);
-
-			if(Events & COREEVENT_HOOK_HIT_NOHOOK)
-				GameServer()->CreateSound(m_Pos, SOUND_HOOK_NOATTACH, TeamMaskExceptSelfAndSixup);
-		}
-
 		if(Events & COREEVENT_GROUND_JUMP)
 			m_TriggeredEvents7 |= protocol7::COREEVENTFLAG_GROUND_JUMP;
 		if(Events & COREEVENT_AIR_JUMP)
@@ -980,22 +1143,45 @@ void CCharacter::TickDeferred()
 
 	// update the m_SendCore if needed
 	{
-		CNetObj_Character Predicted;
-		CNetObj_Character Current;
-		mem_zero(&Predicted, sizeof(Predicted));
-		mem_zero(&Current, sizeof(Current));
+		CNetObj_CharacterCore Predicted = {};
+		CNetObj_CharacterCore Current = {};
 		m_ReckoningCore.Write(&Predicted);
 		m_Core.Write(&Current);
 
-		// only allow dead reckoning for a top of 3 seconds
-		if(m_Core.m_Reset || m_ReckoningTick + Server()->TickSpeed() * 3 < Server()->Tick() || mem_comp(&Predicted, &Current, sizeof(CNetObj_Character)) != 0)
+		if(ReplaceReckoning || mem_comp(&Predicted, &Current, sizeof(Current)) != 0)
 		{
 			m_ReckoningTick = Server()->Tick();
-			m_SendCore = m_Core;
+			m_SendCore = Current;
 			m_ReckoningCore = m_Core;
 			m_Core.m_Reset = false;
 		}
 	}
+}
+
+void CCharacter::CreateCoreEventSounds()
+{
+	const int Events = m_Core.m_TriggeredEvents;
+	if(!(Events & SOUND_COREEVENTS))
+		return;
+
+	const int CID = m_pPlayer->GetCid();
+	// Some sounds are triggered client-side for the acting player (or for all players on Sixup)
+	// so we need to avoid duplicating them
+	const CEventMask TeamMaskExceptSelfAndSixup = Teams()->TeamMask(Team(), CID, CID, CGameContext::FLAG_SIX);
+	// Some are triggered client-side but only on Sixup
+	const CEventMask TeamMaskExceptSixup = Teams()->TeamMask(Team(), -1, CID, CGameContext::FLAG_SIX);
+
+	if(Events & COREEVENT_GROUND_JUMP)
+		GameServer()->CreateSound(m_Core.m_Pos, SOUND_PLAYER_JUMP, TeamMaskExceptSelfAndSixup);
+
+	if(Events & COREEVENT_HOOK_ATTACH_PLAYER)
+		GameServer()->CreateSound(m_Core.m_Pos, SOUND_HOOK_ATTACH_PLAYER, TeamMaskExceptSixup);
+
+	if(Events & COREEVENT_HOOK_ATTACH_GROUND)
+		GameServer()->CreateSound(m_Core.m_Pos, SOUND_HOOK_ATTACH_GROUND, TeamMaskExceptSelfAndSixup);
+
+	if(Events & COREEVENT_HOOK_HIT_NOHOOK)
+		GameServer()->CreateSound(m_Core.m_Pos, SOUND_HOOK_NOATTACH, TeamMaskExceptSelfAndSixup);
 }
 
 void CCharacter::TickPaused()
@@ -1071,7 +1257,7 @@ void CCharacter::Die(int Killer, int Weapon, bool SendKillMsg)
 	SetSolo(false);
 
 	GameServer()->m_World.RemoveEntity(this);
-	GameServer()->m_World.m_Core.m_apCharacters[m_pPlayer->GetCid()] = nullptr;
+	GameServer()->m_World.m_Core.SetCharacter(m_pPlayer->GetCid(), nullptr);
 	Teams()->OnCharacterDeath(GetPlayer()->GetCid(), Weapon);
 	CancelSwapRequests();
 }
@@ -1098,24 +1284,26 @@ void CCharacter::SendDeathMessageIfNotInLockedTeam(int Killer, int Weapon, int M
 		Msg.m_Victim = m_pPlayer->GetCid();
 		Msg.m_Weapon = Weapon;
 		Msg.m_ModeSpecial = ModeSpecial;
-		Server()->SendPackMsg(&Msg, MSGFLAG_VITAL, -1);
+		GameServer()->SendToViewers(&Msg, MSGFLAG_VITAL, m_pPlayer->GetCid());
 	}
 }
 
 void CCharacter::CancelSwapRequests()
 {
-	for(auto &pPlayer : GameServer()->m_apPlayers)
-	{
-		if(pPlayer && pPlayer->m_SwapTargetsClientId == GetPlayer()->GetCid())
-			pPlayer->m_SwapTargetsClientId = -1;
-	}
-	GetPlayer()->m_SwapTargetsClientId = -1;
+	int *pSwapTargets = GameServer()->m_aSwapTargets;
+	std::replace(pSwapTargets, pSwapTargets + Server()->MaxClients(), GetPlayer()->GetCid(), -1);
+	pSwapTargets[GetPlayer()->GetCid()] = -1;
+}
+
+bool CCharacter::HasNinjaJetpackGraphic() const
+{
+	return m_pPlayer->m_NinjaJetpack && m_Core.m_Jetpack && m_Core.m_ActiveWeapon == WEAPON_GUN && !m_Core.m_DeepFrozen && m_FreezeTime == 0 && !m_Core.m_HasTelegunGun;
 }
 
 void CCharacter::SnapCharacter(int SnappingClient, int MapId)
 {
 	int SnappingClientVersion = GameServer()->GetClientVersion(SnappingClient);
-	CCharacterCore *pCore;
+	CNetObj_CharacterCore Core = {};
 	int Weapon = m_Core.m_ActiveWeapon, AmmoCount = 0,
 	    Health = 0, Armor = 0;
 	int Emote = DetermineEyeEmote();
@@ -1123,12 +1311,12 @@ void CCharacter::SnapCharacter(int SnappingClient, int MapId)
 	if(!m_ReckoningTick || GameServer()->m_pController->IsGamePaused())
 	{
 		Tick = 0;
-		pCore = &m_Core;
+		m_Core.Write(&Core);
 	}
 	else
 	{
 		Tick = m_ReckoningTick;
-		pCore = &m_SendCore;
+		Core = m_SendCore;
 	}
 
 	// use ninja graphic for old clients if player is frozen
@@ -1162,7 +1350,7 @@ void CCharacter::SnapCharacter(int SnappingClient, int MapId)
 	}
 
 	// use ninja graphic and set ammo count if player has ninjajetpack
-	if(m_pPlayer->m_NinjaJetpack && m_Core.m_Jetpack && m_Core.m_ActiveWeapon == WEAPON_GUN && !m_Core.m_DeepFrozen && m_FreezeTime == 0 && !m_Core.m_HasTelegunGun)
+	if(HasNinjaJetpackGraphic())
 	{
 		Weapon = WEAPON_NINJA;
 		AmmoCount = 10;
@@ -1173,14 +1361,14 @@ void CCharacter::SnapCharacter(int SnappingClient, int MapId)
 	{
 		Health = m_Health;
 		Armor = m_Armor;
-		AmmoCount = (m_FreezeTime == 0 && m_Core.m_ActiveWeapon >= 0) ? m_Core.m_aWeapons[m_Core.m_ActiveWeapon].m_Ammo : 0;
+		AmmoCount = ActiveWeaponAmmo();
 	}
 
 	if(!Server()->IsSixup(SnappingClient))
 	{
 		CNetObj_Character Character = {};
 
-		pCore->Write(&Character);
+		static_cast<CNetObj_CharacterCore &>(Character) = Core;
 
 		Character.m_Tick = Tick;
 		Character.m_Emote = Emote;
@@ -1202,7 +1390,8 @@ void CCharacter::SnapCharacter(int SnappingClient, int MapId)
 	{
 		protocol7::CNetObj_Character Character = {};
 
-		pCore->Write(reinterpret_cast<CNetObj_CharacterCore *>(static_cast<protocol7::CNetObj_CharacterCore *>(&Character)));
+		static_assert(sizeof(protocol7::CNetObj_CharacterCore) == sizeof(Core));
+		mem_copy(static_cast<protocol7::CNetObj_CharacterCore *>(&Character), &Core, sizeof(Core));
 		if(Character.m_Angle > (int)(pi * 256.0f))
 		{
 			Character.m_Angle -= (int)(2.0f * pi * 256.0f);
@@ -1229,7 +1418,7 @@ void CCharacter::SnapCharacter(int SnappingClient, int MapId)
 
 		Character.m_Health = Health;
 		Character.m_Armor = Armor;
-		Character.m_TriggeredEvents = m_TriggeredEvents7;
+		Character.m_TriggeredEvents = m_TriggeredEvents7 | m_LastTriggeredEvents7;
 
 		Server()->SnapNewItem(MapId, Character);
 	}
@@ -1245,12 +1434,12 @@ bool CCharacter::CanSnapCharacter(int SnappingClient)
 
 	if(pSnapPlayer->GetTeam() == TEAM_SPECTATORS || pSnapPlayer->IsPaused())
 	{
-		if(pSnapPlayer->SpectatorId() != SPEC_FREEVIEW && !CanCollide(pSnapPlayer->SpectatorId()) && (pSnapPlayer->m_ShowOthers == SHOW_OTHERS_OFF || (pSnapPlayer->m_ShowOthers == SHOW_OTHERS_ONLY_TEAM && !SameTeam(pSnapPlayer->SpectatorId()))))
+		if(pSnapPlayer->SpectatorId() != SPEC_FREEVIEW && !CanInteract(pSnapPlayer->SpectatorId()) && (pSnapPlayer->m_ShowOthers == SHOW_OTHERS_OFF || (pSnapPlayer->m_ShowOthers == SHOW_OTHERS_ONLY_TEAM && !SameTeam(pSnapPlayer->SpectatorId()))))
 			return false;
-		else if(pSnapPlayer->SpectatorId() == SPEC_FREEVIEW && !CanCollide(SnappingClient) && pSnapPlayer->m_SpecTeam && !SameTeam(SnappingClient))
+		else if(pSnapPlayer->SpectatorId() == SPEC_FREEVIEW && !CanInteract(SnappingClient) && pSnapPlayer->m_SpecTeam && !SameTeam(SnappingClient))
 			return false;
 	}
-	else if(pSnapChar && !pSnapChar->m_Core.m_Super && !CanCollide(SnappingClient) && (pSnapPlayer->m_ShowOthers == SHOW_OTHERS_OFF || (pSnapPlayer->m_ShowOthers == SHOW_OTHERS_ONLY_TEAM && !SameTeam(SnappingClient))))
+	else if(pSnapChar && !pSnapChar->m_Core.m_Super && !CanInteract(SnappingClient) && (pSnapPlayer->m_ShowOthers == SHOW_OTHERS_OFF || (pSnapPlayer->m_ShowOthers == SHOW_OTHERS_ONLY_TEAM && !SameTeam(SnappingClient))))
 		return false;
 
 	return true;
@@ -1281,6 +1470,34 @@ bool CCharacter::IsSnappingCharacterInView(int SnappingClientId)
 		return false;
 	}
 	return true;
+}
+
+int CCharacter::ActiveWeaponAmmo() const
+{
+	return m_FreezeTime == 0 && m_Core.m_ActiveWeapon >= 0 ? m_Core.m_aWeapons[m_Core.m_ActiveWeapon].m_Ammo : 0;
+}
+
+void CCharacter::WriteForOthers(CNetObj_Character *pCharacter, CNetObj_DDNetCharacter *pDDNetCharacter)
+{
+	const bool Reckoning = m_ReckoningTick && !GameServer()->m_pController->IsGamePaused();
+	*pCharacter = {};
+	if(Reckoning)
+		static_cast<CNetObj_CharacterCore &>(*pCharacter) = m_SendCore;
+	else
+		m_Core.Write(pCharacter);
+	pCharacter->m_Tick = Reckoning ? m_ReckoningTick : 0;
+	pCharacter->m_Emote = DetermineEyeEmote();
+	pCharacter->m_AttackTick = m_AttackTick;
+	pCharacter->m_Direction = m_Input.m_Direction;
+	pCharacter->m_Weapon = m_Core.m_ActiveWeapon;
+	if(HasNinjaJetpackGraphic())
+	{
+		pCharacter->m_Weapon = WEAPON_NINJA;
+		pCharacter->m_AmmoCount = 10;
+	}
+	pCharacter->m_PlayerFlags = GetPlayer()->m_PlayerFlags;
+
+	*pDDNetCharacter = DDNetCharacterItem();
 }
 
 void CCharacter::Snap(int SnappingClient)
@@ -1321,9 +1538,19 @@ void CCharacter::Snap(int SnappingClient)
 	// otherwise show our normal tee and send ddnet character stuff
 	SnapCharacter(SnappingClient, TranslatedId);
 
+	CNetObj_DDNetCharacter DDNetCharacter = DDNetCharacterItem();
+	int StrongWeakId = m_StrongWeakId;
+	if(!Server()->ClientSupportsServerMaxClients(SnappingClient) && SnappingClient >= 0 && GameServer()->m_apPlayers[SnappingClient])
+		StrongWeakId = GameServer()->m_apPlayers[SnappingClient]->m_aStrongWeakId[TranslatedId];
+	DDNetCharacter.m_StrongWeakId = std::min(StrongWeakId, MAX_CLIENTS - 1);
+	Server()->SnapNewItem(TranslatedId, DDNetCharacter);
+}
+
+CNetObj_DDNetCharacter CCharacter::DDNetCharacterItem()
+{
 	CNetObj_DDNetCharacter DDNetCharacter = {};
 	DDNetCharacter.m_Flags = 0;
-	if(m_Core.m_Solo)
+	if(m_Core.m_Solo || Teams()->m_Core.IsCrowded(m_pPlayer->GetCid()))
 		DDNetCharacter.m_Flags |= CHARACTERFLAG_SOLO;
 	if(m_Core.m_Super)
 		DDNetCharacter.m_Flags |= CHARACTERFLAG_SUPER;
@@ -1372,11 +1599,6 @@ void CCharacter::Snap(int SnappingClient)
 	DDNetCharacter.m_Jumps = m_Core.m_Jumps;
 	DDNetCharacter.m_TeleCheckpoint = m_TeleCheckpoint;
 
-	int StrongWeakId = m_StrongWeakId;
-	if(!Server()->ClientSupportsServerMaxClients(SnappingClient) && SnappingClient >= 0 && GameServer()->m_apPlayers[SnappingClient])
-		StrongWeakId = GameServer()->m_apPlayers[SnappingClient]->m_aStrongWeakId[TranslatedId];
-	DDNetCharacter.m_StrongWeakId = StrongWeakId;
-
 	// Display Information
 	DDNetCharacter.m_JumpedTotal = m_Core.m_JumpedTotal;
 	DDNetCharacter.m_NinjaActivationTick = m_Core.m_Ninja.m_ActivationTick;
@@ -1403,7 +1625,7 @@ void CCharacter::Snap(int SnappingClient)
 	// OVERRIDE_NONE is the default value, the object is zeroed, so it would incorrectly become 0
 	DDNetCharacter.m_TuneZoneOverride = TuneZone::OVERRIDE_NONE;
 
-	Server()->SnapNewItem(TranslatedId, DDNetCharacter);
+	return DDNetCharacter;
 }
 
 void CCharacter::PostGlobalSnap()
@@ -1416,6 +1638,10 @@ void CCharacter::PostGlobalSnap()
 bool CCharacter::CanCollide(int ClientId)
 {
 	return Teams()->m_Core.CanCollide(GetPlayer()->GetCid(), ClientId);
+}
+bool CCharacter::CanInteract(int ClientId)
+{
+	return Teams()->m_Core.CanInteract(GetPlayer()->GetCid(), ClientId);
 }
 bool CCharacter::SameTeam(int ClientId)
 {
@@ -1432,7 +1658,7 @@ void CCharacter::FillAntibot(CAntibotCharacterData *pData)
 	pData->m_Pos = m_Pos;
 	pData->m_Vel = m_Core.m_Vel;
 	pData->m_Angle = m_Core.m_Angle;
-	pData->m_HookedPlayer = m_Core.HookedPlayer();
+	pData->m_HookedPlayer = Antibot()->IsClientSupported(m_Core.HookedPlayer()) ? m_Core.HookedPlayer() : -1;
 	pData->m_SpawnTick = m_SpawnTick;
 	pData->m_WeaponChangeTick = m_WeaponChangeTick;
 
@@ -1630,7 +1856,7 @@ bool CCharacter::IsSwitchActiveCb(unsigned char Number, void *pUser)
 {
 	CCharacter *pThis = (CCharacter *)pUser;
 	auto &aSwitchers = pThis->Switchers();
-	return !aSwitchers.empty() && pThis->Team() != TEAM_SUPER && aSwitchers[Number].m_aStatus[pThis->Team()];
+	return !aSwitchers.empty() && pThis->Team() != pThis->GameServer()->TeamSuper() && aSwitchers[Number].m_vStatus[pThis->Team()];
 }
 
 void CCharacter::SetTimeCheckpoint(int TimeCheckpoint)
@@ -1662,6 +1888,119 @@ void CCharacter::SetTimeCheckpoint(int TimeCheckpoint)
 			}
 		}
 	}
+}
+
+bool CCharacter::IsLocalTile(const CCollision &Collision, int Index, CCharacter *pCharacter)
+{
+	CDoorTile DoorTile;
+	Collision.GetDoorTile(Index, &DoorTile);
+	if(DoorTile.m_Index || Collision.IsTeleport(Index) || Collision.IsEvilTeleport(Index) || Collision.IsCheckTeleport(Index) || Collision.IsCheckEvilTeleport(Index))
+		return false;
+
+	const auto &&IsLocal = [&](int Tile) {
+		const CCharacterCore *pCore = pCharacter ? &pCharacter->m_Core : nullptr;
+		switch(Tile)
+		{
+		case TILE_AIR:
+		case TILE_SOLID:
+		case TILE_NOHOOK:
+		case TILE_NOLASER:
+		case TILE_THROUGH_CUT:
+		case TILE_THROUGH:
+		case TILE_THROUGH_ALL:
+		case TILE_THROUGH_DIR:
+		case TILE_FREEZE:
+		case TILE_UNFREEZE:
+		case TILE_DFREEZE:
+		case TILE_DUNFREEZE:
+		case TILE_LFREEZE:
+		case TILE_LUNFREEZE:
+		case TILE_WALLJUMP:
+		case TILE_REFILL_JUMPS:
+		case TILE_STOP:
+		case TILE_STOPS:
+		case TILE_STOPA:
+		case TILE_CP:
+		case TILE_CP_F:
+		case TILE_ALLOW_TELE_GUN:
+		case TILE_ALLOW_BLUE_TELE_GUN:
+			return true;
+		case TILE_START: return pCharacter && pCharacter->HasLocalStart();
+		case TILE_SOLO_ENABLE: return pCore && pCharacter->Teams()->m_Core.GetSolo(pCore->m_Id);
+		case TILE_SOLO_DISABLE: return pCore && !pCharacter->Teams()->m_Core.GetSolo(pCore->m_Id);
+		case TILE_EHOOK_ENABLE: return pCore && pCore->m_EndlessHook;
+		case TILE_EHOOK_DISABLE: return pCore && !pCore->m_EndlessHook;
+		case TILE_NPC_DISABLE: return pCore && pCore->m_CollisionDisabled;
+		case TILE_NPC_ENABLE: return pCore && !pCore->m_CollisionDisabled;
+		case TILE_NPH_DISABLE: return pCore && pCore->m_HookHitDisabled;
+		case TILE_NPH_ENABLE: return pCore && !pCore->m_HookHitDisabled;
+		case TILE_UNLIMITED_JUMPS_ENABLE: return pCore && pCore->m_EndlessJump;
+		case TILE_UNLIMITED_JUMPS_DISABLE: return pCore && !pCore->m_EndlessJump;
+		case TILE_JETPACK_ENABLE: return pCore && pCore->m_Jetpack;
+		case TILE_JETPACK_DISABLE: return pCore && !pCore->m_Jetpack;
+		default: return Tile >= ENTITY_OFFSET;
+		}
+	};
+	const auto &&IsLocalSwitch = [&](int Tile) {
+		switch(Tile)
+		{
+		case TILE_AIR: return true;
+		case TILE_FREEZE:
+		case TILE_DFREEZE:
+		case TILE_DUNFREEZE:
+		case TILE_LFREEZE:
+		case TILE_LUNFREEZE: return Collision.GetSwitchNumber(Index) == 0;
+		case TILE_JUMP: return pCharacter && pCharacter->m_Core.m_Jumps == (Collision.GetSwitchDelay(Index) == 255 ? -1 : Collision.GetSwitchDelay(Index));
+		default: return Tile >= ENTITY_OFFSET;
+		}
+	};
+	return IsLocal(Collision.GetTileIndex(Index)) && IsLocal(Collision.GetFrontTileIndex(Index)) && IsLocalSwitch(Collision.GetSwitchType(Index));
+}
+
+bool CCharacter::HasLocalStart()
+{
+	if(m_DDRaceState == ERaceState::CHEATED)
+		return true;
+	if(g_Config.m_SvTeam == SV_TEAM_FORCED_SOLO)
+		return m_DDRaceState != ERaceState::NONE && !Teams()->GetSaving(Team());
+	if(g_Config.m_SvTeam == SV_TEAM_MANDATORY)
+		return false;
+	if(Team() == TEAM_FLOCK)
+		return true;
+	const bool SendsWarning = Teams()->TeamSize(Team()) < g_Config.m_SvMinTeamSize && m_LastStartWarning < Server()->Tick() - 3 * Server()->TickSpeed();
+	return !SendsWarning && Teams()->HasStarted(Team());
+}
+
+bool CCharacter::TouchesOnlyLocalTiles()
+{
+	if(GameWorld()->HasOnlyLocalTiles(m_PrevPos, m_Pos))
+		return true;
+	if(GameLayerClipped(m_Pos))
+		return false;
+
+	constexpr float SideDistance = 18.0f;
+	for(const vec2 Side : {vec2(0.0f, 0.0f), vec2(SideDistance, 0.0f), vec2(-SideDistance, 0.0f), vec2(0.0f, SideDistance), vec2(0.0f, -SideDistance)})
+	{
+		CDoorTile DoorTile;
+		Collision()->GetDoorTile(Collision()->GetPureMapIndex(m_Pos + Side), &DoorTile);
+		if(DoorTile.m_Index)
+			return false;
+	}
+
+	const float CornerDistance = GetProximityRadius() / 3.0f;
+	for(const vec2 Corner : {vec2(1.0f, 1.0f), vec2(1.0f, -1.0f), vec2(-1.0f, 1.0f), vec2(-1.0f, -1.0f)})
+	{
+		const int Index = Collision()->GetPureMapIndex(m_Pos + Corner * CornerDistance);
+		for(const int Tile : {Collision()->GetTileIndex(Index), Collision()->GetFrontTileIndex(Index)})
+		{
+			if(Tile == TILE_DEATH || Tile == TILE_FINISH || (Tile == TILE_START && !HasLocalStart()))
+				return false;
+		}
+	}
+
+	std::vector<int> vIndices = Collision()->GetMapIndices(m_PrevPos, m_Pos);
+	vIndices.push_back(Collision()->GetMapIndex(m_Pos));
+	return std::all_of(vIndices.begin(), vIndices.end(), [&](int Index) { return Index < 0 || IsLocalTile(*Collision(), Index, this); });
 }
 
 void CCharacter::HandleTiles(int Index)
@@ -1862,61 +2201,61 @@ void CCharacter::HandleTiles(int Index)
 	const int SwitchType = Collision()->GetSwitchType(MapIndex);
 	const int SwitchNumber = Collision()->GetSwitchNumber(MapIndex);
 	const int SwitchDelay = Collision()->GetSwitchDelay(MapIndex);
-	if(SwitchType == TILE_SWITCHOPEN && Team() != TEAM_SUPER && SwitchNumber > 0)
+	if(SwitchType == TILE_SWITCHOPEN && Team() != GameServer()->TeamSuper() && SwitchNumber > 0)
 	{
-		Switchers()[SwitchNumber].m_aStatus[Team()] = true;
-		Switchers()[SwitchNumber].m_aEndTick[Team()] = 0;
-		Switchers()[SwitchNumber].m_aType[Team()] = TILE_SWITCHOPEN;
-		Switchers()[SwitchNumber].m_aLastUpdateTick[Team()] = Server()->Tick();
+		Switchers()[SwitchNumber].m_vStatus[Team()] = true;
+		Switchers()[SwitchNumber].m_vEndTick[Team()] = 0;
+		Switchers()[SwitchNumber].m_vType[Team()] = TILE_SWITCHOPEN;
+		Switchers()[SwitchNumber].m_vLastUpdateTick[Team()] = Server()->Tick();
 	}
-	else if(SwitchType == TILE_SWITCHTIMEDOPEN && Team() != TEAM_SUPER && SwitchNumber > 0)
+	else if(SwitchType == TILE_SWITCHTIMEDOPEN && Team() != GameServer()->TeamSuper() && SwitchNumber > 0)
 	{
-		Switchers()[SwitchNumber].m_aStatus[Team()] = true;
-		Switchers()[SwitchNumber].m_aEndTick[Team()] = Server()->Tick() + 1 + SwitchDelay * Server()->TickSpeed();
-		Switchers()[SwitchNumber].m_aType[Team()] = TILE_SWITCHTIMEDOPEN;
-		Switchers()[SwitchNumber].m_aLastUpdateTick[Team()] = Server()->Tick();
+		Switchers()[SwitchNumber].m_vStatus[Team()] = true;
+		Switchers()[SwitchNumber].StartTimer(Team(), Server()->Tick() + 1 + SwitchDelay * Server()->TickSpeed());
+		Switchers()[SwitchNumber].m_vType[Team()] = TILE_SWITCHTIMEDOPEN;
+		Switchers()[SwitchNumber].m_vLastUpdateTick[Team()] = Server()->Tick();
 	}
-	else if(SwitchType == TILE_SWITCHTIMEDCLOSE && Team() != TEAM_SUPER && SwitchNumber > 0)
+	else if(SwitchType == TILE_SWITCHTIMEDCLOSE && Team() != GameServer()->TeamSuper() && SwitchNumber > 0)
 	{
-		Switchers()[SwitchNumber].m_aStatus[Team()] = false;
-		Switchers()[SwitchNumber].m_aEndTick[Team()] = Server()->Tick() + 1 + SwitchDelay * Server()->TickSpeed();
-		Switchers()[SwitchNumber].m_aType[Team()] = TILE_SWITCHTIMEDCLOSE;
-		Switchers()[SwitchNumber].m_aLastUpdateTick[Team()] = Server()->Tick();
+		Switchers()[SwitchNumber].m_vStatus[Team()] = false;
+		Switchers()[SwitchNumber].StartTimer(Team(), Server()->Tick() + 1 + SwitchDelay * Server()->TickSpeed());
+		Switchers()[SwitchNumber].m_vType[Team()] = TILE_SWITCHTIMEDCLOSE;
+		Switchers()[SwitchNumber].m_vLastUpdateTick[Team()] = Server()->Tick();
 	}
-	else if(SwitchType == TILE_SWITCHCLOSE && Team() != TEAM_SUPER && SwitchNumber > 0)
+	else if(SwitchType == TILE_SWITCHCLOSE && Team() != GameServer()->TeamSuper() && SwitchNumber > 0)
 	{
-		Switchers()[SwitchNumber].m_aStatus[Team()] = false;
-		Switchers()[SwitchNumber].m_aEndTick[Team()] = 0;
-		Switchers()[SwitchNumber].m_aType[Team()] = TILE_SWITCHCLOSE;
-		Switchers()[SwitchNumber].m_aLastUpdateTick[Team()] = Server()->Tick();
+		Switchers()[SwitchNumber].m_vStatus[Team()] = false;
+		Switchers()[SwitchNumber].m_vEndTick[Team()] = 0;
+		Switchers()[SwitchNumber].m_vType[Team()] = TILE_SWITCHCLOSE;
+		Switchers()[SwitchNumber].m_vLastUpdateTick[Team()] = Server()->Tick();
 	}
-	else if(SwitchType == TILE_FREEZE && Team() != TEAM_SUPER && !m_Core.m_Invincible)
+	else if(SwitchType == TILE_FREEZE && Team() != GameServer()->TeamSuper() && !m_Core.m_Invincible)
 	{
-		if(SwitchNumber == 0 || Switchers()[SwitchNumber].m_aStatus[Team()])
+		if(SwitchNumber == 0 || Switchers()[SwitchNumber].m_vStatus[Team()])
 		{
 			Freeze(SwitchDelay);
 		}
 	}
-	else if(SwitchType == TILE_DFREEZE && Team() != TEAM_SUPER && !m_Core.m_Invincible)
+	else if(SwitchType == TILE_DFREEZE && Team() != GameServer()->TeamSuper() && !m_Core.m_Invincible)
 	{
-		if(SwitchNumber == 0 || Switchers()[SwitchNumber].m_aStatus[Team()])
+		if(SwitchNumber == 0 || Switchers()[SwitchNumber].m_vStatus[Team()])
 			m_Core.m_DeepFrozen = true;
 	}
-	else if(SwitchType == TILE_DUNFREEZE && Team() != TEAM_SUPER && !m_Core.m_Invincible)
+	else if(SwitchType == TILE_DUNFREEZE && Team() != GameServer()->TeamSuper() && !m_Core.m_Invincible)
 	{
-		if(SwitchNumber == 0 || Switchers()[SwitchNumber].m_aStatus[Team()])
+		if(SwitchNumber == 0 || Switchers()[SwitchNumber].m_vStatus[Team()])
 			m_Core.m_DeepFrozen = false;
 	}
-	else if(SwitchType == TILE_LFREEZE && Team() != TEAM_SUPER && !m_Core.m_Invincible)
+	else if(SwitchType == TILE_LFREEZE && Team() != GameServer()->TeamSuper() && !m_Core.m_Invincible)
 	{
-		if(SwitchNumber == 0 || Switchers()[SwitchNumber].m_aStatus[Team()])
+		if(SwitchNumber == 0 || Switchers()[SwitchNumber].m_vStatus[Team()])
 		{
 			m_Core.m_LiveFrozen = true;
 		}
 	}
-	else if(SwitchType == TILE_LUNFREEZE && Team() != TEAM_SUPER && !m_Core.m_Invincible)
+	else if(SwitchType == TILE_LUNFREEZE && Team() != GameServer()->TeamSuper() && !m_Core.m_Invincible)
 	{
-		if(SwitchNumber == 0 || Switchers()[SwitchNumber].m_aStatus[Team()])
+		if(SwitchNumber == 0 || Switchers()[SwitchNumber].m_vStatus[Team()])
 		{
 			m_Core.m_LiveFrozen = false;
 		}
@@ -1990,9 +2329,9 @@ void CCharacter::HandleTiles(int Index)
 
 		m_StartTime -= (Minutes * 60 + Seconds) * Server()->TickSpeed();
 
-		if((g_Config.m_SvTeam == SV_TEAM_FORCED_SOLO || (Team != TEAM_FLOCK && !Teams()->TeamFlock(Team))) && Team != TEAM_SUPER)
+		if((g_Config.m_SvTeam == SV_TEAM_FORCED_SOLO || (Team != TEAM_FLOCK && !Teams()->TeamFlock(Team))) && Team != GameServer()->TeamSuper())
 		{
-			for(int i = 0; i < MAX_CLIENTS; i++)
+			for(int i = 0; i < Server()->MaxClients(); i++)
 			{
 				if(Teams()->m_Core.Team(i) == Team && i != m_Core.m_Id && GameServer()->m_apPlayers[i])
 				{
@@ -2016,9 +2355,9 @@ void CCharacter::HandleTiles(int Index)
 		if(m_StartTime > Server()->Tick())
 			m_StartTime = Server()->Tick();
 
-		if((g_Config.m_SvTeam == SV_TEAM_FORCED_SOLO || (Team != TEAM_FLOCK && !Teams()->TeamFlock(Team))) && Team != TEAM_SUPER)
+		if((g_Config.m_SvTeam == SV_TEAM_FORCED_SOLO || (Team != TEAM_FLOCK && !Teams()->TeamFlock(Team))) && Team != GameServer()->TeamSuper())
 		{
-			for(int i = 0; i < MAX_CLIENTS; i++)
+			for(int i = 0; i < Server()->MaxClients(); i++)
 			{
 				if(Teams()->m_Core.Team(i) == Team && i != m_Core.m_Id && GameServer()->m_apPlayers[i])
 				{
@@ -2272,7 +2611,7 @@ void CCharacter::DDRaceTick()
 	{
 		if(m_FreezeTime % Server()->TickSpeed() == Server()->TickSpeed() - 1)
 		{
-			GameServer()->CreateDamageInd(m_Pos, 0, (m_FreezeTime + 1) / Server()->TickSpeed(), TeamMask() & GameServer()->ClientsMaskExcludeClientVersionAndHigher(VERSION_DDNET_NEW_HUD));
+			GameServer()->CreateDamageInd(m_Pos, 0, (m_FreezeTime + 1) / Server()->TickSpeed(), TeamMask().ExcludeClientVersionAndHigher(VERSION_DDNET_NEW_HUD));
 		}
 		m_FreezeTime--;
 		m_Input.m_Direction = 0;
@@ -2492,7 +2831,7 @@ void CCharacter::Pause(bool Pause)
 	m_Paused = Pause;
 	if(Pause)
 	{
-		GameServer()->m_World.m_Core.m_apCharacters[m_pPlayer->GetCid()] = nullptr;
+		GameServer()->m_World.m_Core.SetCharacter(m_pPlayer->GetCid(), nullptr);
 		GameServer()->m_World.RemoveEntity(this);
 
 		if(m_Core.HookedPlayer() != -1) // Keeping hook would allow cheats
@@ -2505,8 +2844,9 @@ void CCharacter::Pause(bool Pause)
 	else
 	{
 		m_Core.m_Vel = vec2(0, 0);
-		GameServer()->m_World.m_Core.m_apCharacters[m_pPlayer->GetCid()] = &m_Core;
+		GameServer()->m_World.m_Core.SetCharacter(m_pPlayer->GetCid(), &m_Core);
 		GameServer()->m_World.InsertEntity(this);
+		m_PlacedTick = Server()->Tick();
 		if(m_Core.m_FreezeStart > 0 && m_PausedTick >= 0)
 		{
 			m_Core.m_FreezeStart += Server()->Tick() - m_PausedTick;
@@ -2545,7 +2885,7 @@ void CCharacter::DDRaceInit()
 
 	if(Teams()->TeamLocked(Team) && !Teams()->TeamFlock(Team))
 	{
-		for(int i = 0; i < MAX_CLIENTS; i++)
+		for(int i = 0; i < Server()->MaxClients(); i++)
 		{
 			if(Teams()->m_Core.Team(i) == Team && i != m_Core.m_Id && GameServer()->m_apPlayers[i])
 			{
@@ -2600,7 +2940,7 @@ bool CCharacter::Rescue()
 	return false;
 }
 
-CClientMask CCharacter::TeamMask()
+CEventMask CCharacter::TeamMask()
 {
 	return Teams()->TeamMask(Team(), -1, GetPlayer()->GetCid());
 }
@@ -2608,11 +2948,14 @@ CClientMask CCharacter::TeamMask()
 void CCharacter::SetPosition(const vec2 &Position)
 {
 	m_Core.m_Pos = Position;
+	m_PlacedTick = Server()->Tick();
+	GameWorld()->UpdateCharacter(m_Core.m_Id);
 }
 
 void CCharacter::Move(vec2 RelPos)
 {
 	m_Core.m_Pos += RelPos;
+	GameWorld()->UpdateCharacter(m_Core.m_Id);
 }
 
 void CCharacter::ResetVelocity()

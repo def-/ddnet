@@ -199,7 +199,7 @@ void CMutes::Print(int Page) const
 		(int)m_Mutes.size(), m_Mutes.size() == 1 ? "mute" : "mutes", Start, Count - 1, Page, NumPages);
 }
 
-void CGameContext::MuteWithMessage(const NETADDR *pAddr, int Seconds, const char *pReason, const char *pDisplayName)
+void CGameContext::MuteWithMessage(int ClientId, const NETADDR *pAddr, int Seconds, const char *pReason, const char *pDisplayName)
 {
 	if(!m_Mutes.Mute(pAddr, Seconds, pReason, pDisplayName, false))
 	{
@@ -215,10 +215,10 @@ void CGameContext::MuteWithMessage(const NETADDR *pAddr, int Seconds, const char
 	{
 		str_format(aChatMessage, sizeof(aChatMessage), "'%s' has been muted for %d seconds", pDisplayName, Seconds);
 	}
-	SendChat(-1, TEAM_ALL, aChatMessage);
+	SendChatAbout(ClientId, aChatMessage);
 }
 
-void CGameContext::VoteMuteWithMessage(const NETADDR *pAddr, int Seconds, const char *pReason, const char *pDisplayName)
+void CGameContext::VoteMuteWithMessage(int ClientId, const NETADDR *pAddr, int Seconds, const char *pReason, const char *pDisplayName)
 {
 	if(!m_VoteMutes.Mute(pAddr, Seconds, pReason, pDisplayName, false))
 	{
@@ -234,7 +234,7 @@ void CGameContext::VoteMuteWithMessage(const NETADDR *pAddr, int Seconds, const 
 	{
 		str_format(aChatMessage, sizeof(aChatMessage), "'%s' has been banned from voting for %d seconds", pDisplayName, Seconds);
 	}
-	SendChat(-1, TEAM_ALL, aChatMessage);
+	SendChatAbout(ClientId, aChatMessage);
 }
 
 void CGameContext::ConMute(IConsole::IResult *pResult, void *pUserData)
@@ -254,7 +254,7 @@ void CGameContext::ConMuteId(IConsole::IResult *pResult, void *pUserData)
 	}
 
 	const char *pReason = pResult->NumArguments() > 2 ? pResult->GetString(2) : "";
-	pSelf->MuteWithMessage(pSelf->Server()->ClientAddr(Victim), pResult->GetInteger(1), pReason, pSelf->Server()->ClientName(Victim));
+	pSelf->MuteWithMessage(Victim, pSelf->Server()->ClientAddr(Victim), pResult->GetInteger(1), pReason, pSelf->Server()->ClientName(Victim));
 }
 
 void CGameContext::ConMuteIp(IConsole::IResult *pResult, void *pUserData)
@@ -332,7 +332,7 @@ void CGameContext::ConVoteMuteId(IConsole::IResult *pResult, void *pUserData)
 	}
 
 	const char *pReason = pResult->NumArguments() > 2 ? pResult->GetString(2) : "";
-	pSelf->VoteMuteWithMessage(pSelf->Server()->ClientAddr(Victim), pResult->GetInteger(1), pReason, pSelf->Server()->ClientName(Victim));
+	pSelf->VoteMuteWithMessage(Victim, pSelf->Server()->ClientAddr(Victim), pResult->GetInteger(1), pReason, pSelf->Server()->ClientName(Victim));
 }
 
 void CGameContext::ConVoteMuteIp(IConsole::IResult *pResult, void *pUserData)

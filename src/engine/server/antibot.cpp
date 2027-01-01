@@ -85,6 +85,10 @@ void CAntibot::Init()
 
 	m_Initialized = true;
 }
+bool CAntibot::IsClientSupported(int ClientId) const
+{
+	return ClientId < ANTIBOT_MAX_CLIENTS;
+}
 void CAntibot::RoundStart(IGameServer *pGameServer)
 {
 	m_pGameServer = pGameServer;
@@ -103,7 +107,7 @@ void CAntibot::RoundEnd()
 }
 void CAntibot::ConsoleCommand(int ClientId, const char *pCommand)
 {
-	AntibotConsoleCommand(ClientId, pCommand);
+	AntibotConsoleCommand(IsClientSupported(ClientId) ? ClientId : -1, pCommand);
 }
 void CAntibot::Update()
 {
@@ -120,46 +124,64 @@ void CAntibot::Update()
 
 void CAntibot::OnPlayerInit(int ClientId)
 {
+	if(!IsClientSupported(ClientId))
+		return;
 	Update();
 	AntibotOnPlayerInit(ClientId);
 }
 void CAntibot::OnPlayerDestroy(int ClientId)
 {
+	if(!IsClientSupported(ClientId))
+		return;
 	Update();
 	AntibotOnPlayerDestroy(ClientId);
 }
 void CAntibot::OnSpawn(int ClientId)
 {
+	if(!IsClientSupported(ClientId))
+		return;
 	Update();
 	AntibotOnSpawn(ClientId);
 }
 void CAntibot::OnHammerFireReloading(int ClientId)
 {
+	if(!IsClientSupported(ClientId))
+		return;
 	Update();
 	AntibotOnHammerFireReloading(ClientId);
 }
 void CAntibot::OnHammerFire(int ClientId)
 {
+	if(!IsClientSupported(ClientId))
+		return;
 	Update();
 	AntibotOnHammerFire(ClientId);
 }
 void CAntibot::OnHammerHit(int ClientId, int TargetId)
 {
+	if(!IsClientSupported(ClientId) || !IsClientSupported(TargetId))
+		return;
 	Update();
 	AntibotOnHammerHit(ClientId, TargetId);
 }
 void CAntibot::OnDirectInput(int ClientId)
 {
+	if(!IsClientSupported(ClientId))
+		return;
 	Update();
 	AntibotOnDirectInput(ClientId);
 }
 void CAntibot::OnCharacterTick(int ClientId)
 {
+	if(!IsClientSupported(ClientId))
+		return;
 	Update();
 	AntibotOnCharacterTick(ClientId);
 }
 void CAntibot::OnHookAttach(int ClientId, bool Player)
 {
+	if(!IsClientSupported(ClientId))
+		return;
 	Update();
 	AntibotOnHookAttach(ClientId, Player);
 }
@@ -171,16 +193,22 @@ void CAntibot::OnEngineTick()
 }
 void CAntibot::OnEngineClientJoin(int ClientId)
 {
+	if(!IsClientSupported(ClientId))
+		return;
 	Update();
 	AntibotOnEngineClientJoin(ClientId);
 }
 void CAntibot::OnEngineClientDrop(int ClientId, const char *pReason)
 {
+	if(!IsClientSupported(ClientId))
+		return;
 	Update();
 	AntibotOnEngineClientDrop(ClientId, pReason);
 }
 bool CAntibot::OnEngineClientMessage(int ClientId, const void *pData, int Size, int Flags)
 {
+	if(!IsClientSupported(ClientId))
+		return false;
 	Update();
 	int AntibotFlags = 0;
 	if((Flags & MSGFLAG_VITAL) == 0)
@@ -191,6 +219,8 @@ bool CAntibot::OnEngineClientMessage(int ClientId, const void *pData, int Size, 
 }
 bool CAntibot::OnEngineServerMessage(int ClientId, const void *pData, int Size, int Flags)
 {
+	if(!IsClientSupported(ClientId))
+		return false;
 	Update();
 	int AntibotFlags = 0;
 	if((Flags & MSGFLAG_VITAL) == 0)
@@ -224,6 +254,10 @@ void CAntibot::Init()
 	m_pServer = Kernel()->RequestInterface<IServer>();
 	m_pConsole = Kernel()->RequestInterface<IConsole>();
 	dbg_assert(m_pServer && m_pConsole, "antibot requires server and console");
+}
+bool CAntibot::IsClientSupported(int ClientId) const
+{
+	return false;
 }
 void CAntibot::RoundStart(IGameServer *pGameServer)
 {

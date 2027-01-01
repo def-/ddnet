@@ -14,6 +14,9 @@
 #include <game/server/player.h>
 #include <game/server/teams.h>
 
+#include <map>
+#include <set>
+
 CGun::CGun(CGameWorld *pGameWorld, vec2 Pos, bool Freeze, bool Explosive, int Layer, int Number) :
 	CEntity(pGameWorld, CGameWorld::ENTTYPE_LASER, true)
 {
@@ -25,8 +28,8 @@ CGun::CGun(CGameWorld *pGameWorld, vec2 Pos, bool Freeze, bool Explosive, int La
 	m_Number = Number;
 	m_EvalTick = Server()->Tick();
 
-	std::fill(std::begin(m_aLastFireTeam), std::end(m_aLastFireTeam), 0);
-	std::fill(std::begin(m_aLastFireSolo), std::end(m_aLastFireSolo), 0);
+	m_vLastFireTeam.resize(GameServer()->TeamSuper());
+	m_vLastFireSolo.resize(Server()->MaxClients());
 	GameWorld()->InsertEntity(this);
 }
 
@@ -46,33 +49,22 @@ void CGun::Tick()
 
 void CGun::Fire()
 {
-	// Create a list of players who are in the range of the turret
-	CEntity *apPlayersInRange[MAX_CLIENTS];
-	std::fill(std::begin(apPlayersInRange), std::end(apPlayersInRange), nullptr);
-
-	int NumPlayersInRange = GameServer()->m_World.FindEntities(m_Pos, g_Config.m_SvPlasmaRange,
-		apPlayersInRange, MAX_CLIENTS, CGameWorld::ENTTYPE_CHARACTER);
-
 	// The closest player (within range) in a team is selected as the target
-	int aTargetIdInTeam[MAX_CLIENTS];
-	bool aIsTarget[MAX_CLIENTS];
-	int aMinDistInTeam[MAX_CLIENTS];
-	std::fill(std::begin(aMinDistInTeam), std::end(aMinDistInTeam), 0);
-	std::fill(std::begin(aIsTarget), std::end(aIsTarget), false);
-	std::fill(std::begin(aTargetIdInTeam), std::end(aTargetIdInTeam), -1);
+	std::map<int, int> TargetIdInTeam;
+	std::set<int> TargetIds;
+	std::map<int, int> MinDistInTeam;
 
-	for(int i = 0; i < NumPlayersInRange; i++)
+	for(CCharacter *pTarget : GameServer()->m_World.CharactersInRange(m_Pos, g_Config.m_SvPlasmaRange, -1))
 	{
-		CCharacter *pTarget = static_cast<CCharacter *>(apPlayersInRange[i]);
 		const int &TargetTeam = pTarget->Team();
 		// Do not fire at super players
-		if(TargetTeam == TEAM_SUPER)
+		if(TargetTeam == GameServer()->TeamSuper())
 		{
 			continue;
 		}
 		// If the turret is disabled for the target's team, the turret will not fire
 		if(m_Layer == LAYER_SWITCH && m_Number > 0 &&
-			!Switchers()[m_Number].m_aStatus[TargetTeam])
+			!Switchers()[m_Number].m_vStatus[TargetTeam])
 		{
 			continue;
 		}
@@ -81,53 +73,46 @@ void CGun::Fire()
 		const int &TargetClientId = pTarget->GetPlayer()->GetCid();
 		const bool &TargetIsSolo = pTarget->Teams()->m_Core.GetSolo(TargetClientId);
 		if((TargetIsSolo &&
-			   m_aLastFireSolo[TargetClientId] + Server()->TickSpeed() / g_Config.m_SvPlasmaPerSec > Server()->Tick()) ||
+			   m_vLastFireSolo[TargetClientId] + Server()->TickSpeed() / g_Config.m_SvPlasmaPerSec > Server()->Tick()) ||
 			(!TargetIsSolo &&
-				m_aLastFireTeam[TargetTeam] + Server()->TickSpeed() / g_Config.m_SvPlasmaPerSec > Server()->Tick()))
+				m_vLastFireTeam[TargetTeam] + Server()->TickSpeed() / g_Config.m_SvPlasmaPerSec > Server()->Tick()))
 		{
 			continue;
 		}
 
 		// Turrets can shoot only at reachable, alive players
-		int IsReachable = !GameServer()->Collision()->IntersectLine(m_Pos, pTarget->m_Pos, nullptr, nullptr);
-		if(IsReachable && pTarget->IsAlive())
+		if(pTarget->IsAlive() && !GameServer()->Collision()->IsLineBlocked(m_Pos, pTarget->m_Pos, m_aObstacles))
 		{
 			// Turrets fire on solo players regardless of the rest of the team
 			if(TargetIsSolo)
 			{
-				aIsTarget[TargetClientId] = true;
-				m_aLastFireSolo[TargetClientId] = Server()->Tick();
+				TargetIds.insert(TargetClientId);
+				m_vLastFireSolo[TargetClientId] = Server()->Tick();
 			}
 			else
 			{
 				int Distance = distance(pTarget->m_Pos, m_Pos);
-				if(aMinDistInTeam[TargetTeam] == 0 || aMinDistInTeam[TargetTeam] > Distance)
+				if(MinDistInTeam[TargetTeam] == 0 || MinDistInTeam[TargetTeam] > Distance)
 				{
-					aMinDistInTeam[TargetTeam] = Distance;
-					aTargetIdInTeam[TargetTeam] = TargetClientId;
+					MinDistInTeam[TargetTeam] = Distance;
+					TargetIdInTeam[TargetTeam] = TargetClientId;
 				}
 			}
 		}
 	}
 
 	// Set the closest player for each team as a target
-	for(int i = 0; i < MAX_CLIENTS; i++)
+	for(const auto &[Team, TargetId] : TargetIdInTeam)
 	{
-		if(aTargetIdInTeam[i] != -1)
-		{
-			aIsTarget[aTargetIdInTeam[i]] = true;
-			m_aLastFireTeam[i] = Server()->Tick();
-		}
+		TargetIds.insert(TargetId);
+		m_vLastFireTeam[Team] = Server()->Tick();
 	}
 
-	for(int i = 0; i < MAX_CLIENTS; i++)
+	for(const int TargetId : TargetIds)
 	{
 		// Fire at each target
-		if(aIsTarget[i])
-		{
-			CCharacter *pTarget = GameServer()->GetPlayerChar(i);
-			new CPlasma(&GameServer()->m_World, m_Pos, normalize(pTarget->m_Pos - m_Pos), m_Freeze, m_Explosive, i);
-		}
+		CCharacter *pTarget = GameServer()->GetPlayerChar(TargetId);
+		new CPlasma(&GameServer()->m_World, m_Pos, normalize(pTarget->m_Pos - m_Pos), m_Freeze, m_Explosive, TargetId);
 	}
 }
 
@@ -163,7 +148,7 @@ void CGun::Snap(int SnappingClient)
 
 		int Tick = (Server()->Tick() % Server()->TickSpeed()) % 11;
 		if(pChar && m_Layer == LAYER_SWITCH && m_Number > 0 &&
-			!Switchers()[m_Number].m_aStatus[pChar->Team()] && (!Tick))
+			!Switchers()[m_Number].m_vStatus[pChar->Team()] && (!Tick))
 			return;
 
 		StartTick = m_EvalTick;

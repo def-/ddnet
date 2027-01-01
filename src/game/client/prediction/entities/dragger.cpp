@@ -53,7 +53,7 @@ void CDragger::LookForPlayersToDrag()
 		if(m_Layer == LAYER_SWITCH &&
 			m_Number > 0 &&
 			m_Number < (int)Switchers().size() &&
-			!Switchers()[m_Number].m_aStatus[TargetTeam])
+			!Switchers()[m_Number].m_vStatus[TargetTeam])
 		{
 			continue;
 		}
@@ -105,7 +105,7 @@ void CDragger::DraggerBeamTick()
 		if(m_Layer == LAYER_SWITCH &&
 			m_Number > 0 &&
 			m_Number < (int)Switchers().size() &&
-			!Switchers()[m_Number].m_aStatus[pTarget->Team()])
+			!Switchers()[m_Number].m_vStatus[pTarget->Team()])
 		{
 			DraggerBeamReset();
 			return;

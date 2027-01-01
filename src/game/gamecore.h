@@ -11,12 +11,16 @@
 
 #include <generated/protocol.h>
 
+#include <game/position_grid.h>
 #include <game/teamscore.h>
 
+#include <algorithm>
 #include <limits>
 #include <set>
+#include <span>
 #include <vector>
 
+class CCharacterCore;
 class CCollision;
 class CTeamsCore;
 
@@ -138,25 +142,23 @@ enum
 
 struct SSwitchers
 {
-	bool m_aStatus[NUM_DDRACE_TEAMS];
+	std::vector<bool> m_vStatus;
 	bool m_Initial;
-	int m_aEndTick[NUM_DDRACE_TEAMS];
-	int m_aType[NUM_DDRACE_TEAMS];
-	int m_aLastUpdateTick[NUM_DDRACE_TEAMS];
+	std::vector<int> m_vEndTick;
+	std::vector<int> m_vType;
+	std::vector<int> m_vLastUpdateTick;
+
+	int m_NextEndTick;
+	void StartTimer(int Team, int EndTick)
+	{
+		m_vEndTick[Team] = EndTick;
+		m_NextEndTick = std::min(m_NextEndTick, EndTick);
+	}
 };
 
 class CWorldCore
 {
 public:
-	CWorldCore()
-	{
-		for(auto &pCharacter : m_apCharacters)
-		{
-			pCharacter = nullptr;
-		}
-		m_pPrng = nullptr;
-	}
-
 	int RandomOr0(int BelowThis) // NOLINT(readability-make-member-function-const)
 	{
 		if(BelowThis <= 1 || !m_pPrng)
@@ -169,11 +171,43 @@ public:
 		return m_pPrng->RandomBits() % BelowThis;
 	}
 
-	class CCharacterCore *m_apCharacters[MAX_CLIENTS];
-	CPrng *m_pPrng;
+	CPrng *m_pPrng = nullptr;
 
-	void InitSwitchers(int HighestSwitchNumber);
+	void InitSwitchers(int HighestSwitchNumber, int NumTeams);
 	std::vector<SSwitchers> m_vSwitchers;
+
+	void InitCharacters(int MaxClients);
+	CCharacterCore *Character(int ClientId) const { return (size_t)ClientId < m_vpCharacters.size() ? m_vpCharacters[ClientId] : nullptr; }
+	void SetCharacter(int ClientId, CCharacterCore *pCharacter);
+	void UpdateCharacter(int ClientId);
+	bool NeedsUpdate(int ClientId) const;
+	enum
+	{
+		LAYER_SUPER = 0,
+		LAYER_SOLO,
+		LAYER_TEAMS,
+	};
+	int Layer(int ClientId) const { return m_Grid.Layer(ClientId); }
+	bool HasSuper() const { return m_NumSuper > 0; }
+	bool IsSameLayer(int ClientId1, int ClientId2) const
+	{
+		const int Layer1 = Layer(ClientId1);
+		const int Layer2 = Layer(ClientId2);
+		return Layer1 == LAYER_SUPER || Layer2 == LAYER_SUPER || (Layer1 == Layer2 && Layer1 != LAYER_SOLO);
+	}
+	bool IsAlone(int ClientId) const { return m_NumSuper == 0 && Layer(ClientId) == LAYER_SOLO; }
+
+	const std::vector<int> &CharactersNear(const CCharacterCore &Core, vec2 From, vec2 To, float Radius, bool IsHook) const;
+
+private:
+	int CurrentLayer(const CCharacterCore &Core) const;
+
+	std::vector<CCharacterCore *> m_vpCharacters;
+	std::vector<int> m_vClientIds;
+
+	bool m_UseGrid = false;
+	CPositionGrid m_Grid;
+	int m_NumSuper = 0;
 };
 
 typedef std::function<void(int ClientId, bool DisallowReset)> FAntiPingInterfereCallback;
@@ -236,6 +270,10 @@ public:
 	void TickDeferred();
 	void Tick(bool UseInput, bool DoDeferredTick = true);
 	void Move();
+	bool HasCollision() const { return m_Super || (m_Tuning.m_PlayerCollision && !m_CollisionDisabled && !m_Solo); }
+	vec2 MoveInMap();
+	std::span<const int> FindColliders(vec2 NewPos) const;
+	void MoveCollision(vec2 NewPos, std::span<const int> Colliders);
 
 	void Read(const CNetObj_CharacterCore *pObjCore);
 	void Write(CNetObj_CharacterCore *pObjCore) const;
@@ -251,6 +289,7 @@ public:
 
 	// DDNet Character
 	void SetTeamsCore(CTeamsCore *pTeams);
+	const CTeamsCore *TeamsCore() const { return m_pTeams; }
 	void ReadDDNet(const CNetObj_DDNetCharacter *pObjDDNet);
 	bool m_Solo;
 	bool m_Jetpack;

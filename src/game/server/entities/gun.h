@@ -5,6 +5,9 @@
 
 #include <game/server/entity.h>
 
+#include <array>
+#include <vector>
+
 /**
  * Turrets (also referred to as Gun) fire plasma bullets at the nearest player
  *
@@ -25,8 +28,9 @@ class CGun : public CEntity
 	bool m_Freeze;
 	bool m_Explosive;
 	int m_EvalTick;
-	int m_aLastFireTeam[MAX_CLIENTS];
-	int m_aLastFireSolo[MAX_CLIENTS];
+	std::vector<int> m_vLastFireTeam;
+	std::vector<int> m_vLastFireSolo;
+	std::array<int, 4> m_aObstacles = {};
 
 	void Fire();
 

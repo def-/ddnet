@@ -14,6 +14,8 @@
 #include <game/server/player.h>
 #include <game/server/teams.h>
 
+#include <set>
+
 CDragger::CDragger(CGameWorld *pGameWorld, vec2 Pos, float Strength, bool IgnoreWalls, int Layer, int Number) :
 	CEntity(pGameWorld, CGameWorld::ENTTYPE_LASER, true)
 {
@@ -25,11 +27,6 @@ CDragger::CDragger(CGameWorld *pGameWorld, vec2 Pos, float Strength, bool Ignore
 	m_Number = Number;
 	m_EvalTick = Server()->Tick();
 
-	for(auto &TargetId : m_aTargetIdInTeam)
-	{
-		TargetId = -1;
-	}
-	std::fill(std::begin(m_apDraggerBeam), std::end(m_apDraggerBeam), nullptr);
 	GameWorld()->InsertEntity(this);
 }
 
@@ -42,12 +39,9 @@ void CDragger::Tick()
 		m_Pos += m_Core;
 
 		// Adopt the new position for all outgoing laser beams
-		for(auto &DraggerBeam : m_apDraggerBeam)
+		for(const auto &[TargetId, pDraggerBeam] : m_DraggerBeams)
 		{
-			if(DraggerBeam != nullptr)
-			{
-				DraggerBeam->SetPos(m_Pos);
-			}
+			pDraggerBeam->SetPos(m_Pos);
 		}
 
 		LookForPlayersToDrag();
@@ -56,102 +50,83 @@ void CDragger::Tick()
 
 void CDragger::LookForPlayersToDrag()
 {
-	// Create a list of players who are in the range of the dragger
-	CEntity *apPlayersInRange[MAX_CLIENTS];
-	std::fill(std::begin(apPlayersInRange), std::end(apPlayersInRange), nullptr);
-
-	int NumPlayersInRange = GameServer()->m_World.FindEntities(m_Pos,
-		g_Config.m_SvDraggerRange - CCharacterCore::PhysicalSize(),
-		apPlayersInRange, MAX_CLIENTS, CGameWorld::ENTTYPE_CHARACTER);
-
 	// The closest player (within range) in a team is selected as the target
-	int aClosestTargetIdInTeam[MAX_CLIENTS];
-	bool aCanStillBeTeamTarget[MAX_CLIENTS];
-	bool aIsTarget[MAX_CLIENTS];
-	int aMinDistInTeam[MAX_CLIENTS];
-	std::fill(std::begin(aCanStillBeTeamTarget), std::end(aCanStillBeTeamTarget), false);
-	std::fill(std::begin(aMinDistInTeam), std::end(aMinDistInTeam), 0);
-	std::fill(std::begin(aIsTarget), std::end(aIsTarget), false);
-	std::fill(std::begin(aClosestTargetIdInTeam), std::end(aClosestTargetIdInTeam), -1);
+	std::map<int, int> ClosestTargetIdInTeam;
+	std::set<int> CanStillBeTeamTarget;
+	std::set<int> TargetIds;
+	std::map<int, int> MinDistInTeam;
 
-	for(int i = 0; i < NumPlayersInRange; i++)
+	for(CCharacter *pTarget : GameServer()->m_World.CharactersInRange(m_Pos, g_Config.m_SvDraggerRange - CCharacterCore::PhysicalSize(), -1))
 	{
-		CCharacter *pTarget = static_cast<CCharacter *>(apPlayersInRange[i]);
 		const int &TargetTeam = pTarget->Team();
 
 		// Do not create a dragger beam for super player
-		if(TargetTeam == TEAM_SUPER)
+		if(TargetTeam == GameServer()->TeamSuper())
 		{
 			continue;
 		}
 		// If the dragger is disabled for the target's team, no dragger beam will be generated
 		if(m_Layer == LAYER_SWITCH && m_Number > 0 &&
-			!Switchers()[m_Number].m_aStatus[TargetTeam])
+			!Switchers()[m_Number].m_vStatus[TargetTeam])
 		{
 			continue;
 		}
 
 		// Dragger beams can be created only for reachable, alive players
-		int IsReachable =
-			m_IgnoreWalls ?
-				!GameServer()->Collision()->IntersectNoLaserNoWalls(m_Pos, pTarget->m_Pos, nullptr, nullptr) :
-				!GameServer()->Collision()->IntersectNoLaser(m_Pos, pTarget->m_Pos, nullptr, nullptr);
-		if(IsReachable && pTarget->IsAlive())
+		if(pTarget->IsAlive() && !GameServer()->Collision()->IsLaserBlocked(m_Pos, pTarget->m_Pos, m_IgnoreWalls, m_aObstacles))
 		{
 			const int &TargetClientId = pTarget->GetPlayer()->GetCid();
 			// Solo players are dragged independently from the rest of the team
 			if(pTarget->Teams()->m_Core.GetSolo(TargetClientId))
 			{
-				aIsTarget[TargetClientId] = true;
+				TargetIds.insert(TargetClientId);
 			}
 			else
 			{
 				int Distance = distance(pTarget->m_Pos, m_Pos);
-				if(aMinDistInTeam[TargetTeam] == 0 || aMinDistInTeam[TargetTeam] > Distance)
+				if(MinDistInTeam[TargetTeam] == 0 || MinDistInTeam[TargetTeam] > Distance)
 				{
-					aMinDistInTeam[TargetTeam] = Distance;
-					aClosestTargetIdInTeam[TargetTeam] = TargetClientId;
+					MinDistInTeam[TargetTeam] = Distance;
+					ClosestTargetIdInTeam[TargetTeam] = TargetClientId;
 				}
-				aCanStillBeTeamTarget[TargetClientId] = true;
+				CanStillBeTeamTarget.insert(TargetClientId);
 			}
 		}
 	}
 
 	// Set the closest player for each team as a target if the team does not have a target player yet
-	for(int i = 0; i < MAX_CLIENTS; i++)
+	std::erase_if(m_TargetIdInTeam, [&](const auto &Target) { return !CanStillBeTeamTarget.contains(Target.second); });
+	m_TargetIdInTeam.insert(ClosestTargetIdInTeam.begin(), ClosestTargetIdInTeam.end());
+	for(const auto &[Team, TargetId] : m_TargetIdInTeam)
 	{
-		if((m_aTargetIdInTeam[i] != -1 && !aCanStillBeTeamTarget[m_aTargetIdInTeam[i]]) || m_aTargetIdInTeam[i] == -1)
-		{
-			m_aTargetIdInTeam[i] = aClosestTargetIdInTeam[i];
-		}
-		if(m_aTargetIdInTeam[i] != -1)
-		{
-			aIsTarget[m_aTargetIdInTeam[i]] = true;
-		}
+		TargetIds.insert(TargetId);
 	}
 
-	for(int i = 0; i < MAX_CLIENTS; i++)
+	for(const int TargetId : TargetIds)
 	{
 		// Create Dragger Beams which have not been created yet
-		if(aIsTarget[i] && m_apDraggerBeam[i] == nullptr)
+		if(!m_DraggerBeams.contains(TargetId))
 		{
-			m_apDraggerBeam[i] = new CDraggerBeam(&GameServer()->m_World, this, m_Pos, m_Strength, m_IgnoreWalls, i, m_Layer, m_Number);
+			CDraggerBeam *pDraggerBeam = new CDraggerBeam(&GameServer()->m_World, this, m_Pos, m_Strength, m_IgnoreWalls, TargetId, m_Layer, m_Number);
+			m_DraggerBeams[TargetId] = pDraggerBeam;
 			// The generated dragger beam is placed in the first position in the tick sequence and would therefore
 			// no longer be executed automatically in this tick. To execute the dragger beam nevertheless already
 			// this tick we call it manually (we do this to keep the old game logic)
-			m_apDraggerBeam[i]->Tick();
+			pDraggerBeam->Tick();
 		}
-		// Remove dragger beams that have not yet been deleted
-		else if(!aIsTarget[i] && m_apDraggerBeam[i] != nullptr)
-		{
-			m_apDraggerBeam[i]->Reset();
-		}
+	}
+	// Remove dragger beams that have not yet been deleted
+	for(auto It = m_DraggerBeams.begin(); It != m_DraggerBeams.end();)
+	{
+		const auto [TargetId, pDraggerBeam] = *It++;
+		if(!TargetIds.contains(TargetId))
+			pDraggerBeam->Reset();
 	}
 }
 
 void CDragger::RemoveDraggerBeam(int ClientId)
 {
-	m_apDraggerBeam[ClientId] = nullptr;
+	m_DraggerBeams.erase(ClientId);
 }
 
 std::optional<int> CDragger::DraggerBeamUsingDraggerId(int SnappingClientId)
@@ -163,13 +138,14 @@ std::optional<int> CDragger::DraggerBeamUsingDraggerId(int SnappingClientId)
 		return std::nullopt;
 
 	const int SnapTeam = pSnapChar->Team();
-	if(SnapTeam >= MAX_CLIENTS)
+	if(SnapTeam == GameServer()->TeamSuper())
 		return std::nullopt;
 
-	const int TargetClientId = pSnapChar->Teams()->m_Core.GetSolo(SnappingClientId) || m_aTargetIdInTeam[SnapTeam] < 0 ?
+	const auto Target = m_TargetIdInTeam.find(SnapTeam);
+	const int TargetClientId = pSnapChar->Teams()->m_Core.GetSolo(SnappingClientId) || Target == m_TargetIdInTeam.end() ?
 					   SnappingClientId :
-					   m_aTargetIdInTeam[SnapTeam];
-	if(m_apDraggerBeam[TargetClientId] == nullptr)
+					   Target->second;
+	if(!m_DraggerBeams.contains(TargetClientId))
 		return std::nullopt;
 
 	CCharacter *pTargetChar = GameServer()->GetPlayerChar(TargetClientId);
@@ -220,7 +196,7 @@ void CDragger::Snap(int SnappingClient)
 
 		int Tick = (Server()->Tick() % Server()->TickSpeed()) % 11;
 		if(pChar && m_Layer == LAYER_SWITCH && m_Number > 0 &&
-			!Switchers()[m_Number].m_aStatus[pChar->Team()] && !Tick)
+			!Switchers()[m_Number].m_vStatus[pChar->Team()] && !Tick)
 			return;
 
 		StartTick = m_EvalTick;
@@ -236,8 +212,9 @@ void CDragger::Snap(int SnappingClient)
 
 void CDragger::SwapClients(int Client1, int Client2)
 {
-	std::swap(m_apDraggerBeam[Client1], m_apDraggerBeam[Client2]);
-	for(int &TargetId : m_aTargetIdInTeam)
+	std::swap(m_DraggerBeams[Client1], m_DraggerBeams[Client2]);
+	std::erase_if(m_DraggerBeams, [](const auto &DraggerBeam) { return DraggerBeam.second == nullptr; });
+	for(auto &[Team, TargetId] : m_TargetIdInTeam)
 	{
 		TargetId = TargetId == Client1 ? Client2 : (TargetId == Client2 ? Client1 : TargetId);
 	}

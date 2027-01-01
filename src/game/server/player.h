@@ -53,14 +53,20 @@ public:
 	// will be called after all Tick and PostTick calls from other players
 	void PostPostTick();
 	void Snap(int SnappingClient);
+	void SnapSpectatorInfo(int TranslatedId);
+	void SnapSpecChar(int SnappingClient, int TranslatedId);
 	void FakeSnap();
 	void SendConnect(int FakeId, int ClientId);
 	void SendDisconnect(int FakeId);
-	int m_aStrongWeakId[LEGACY_MAX_CLIENTS];
+	int m_aStrongWeakId[MAX_CLIENTS];
+
+	bool IsTickLocal() const;
+	bool HasDelayedSpawn() const { return m_pCharacter == nullptr && m_Spawning && m_WeakHookSpawn; }
 
 	void OnDirectInput(const CNetObj_PlayerInput *pNewInput);
 	void OnPredictedInput(const CNetObj_PlayerInput *pNewInput);
 	void OnPredictedEarlyInput(const CNetObj_PlayerInput *pNewInput);
+	bool IsInputLocal(const CNetObj_PlayerInput *pNewInput) const;
 	void OnDisconnect();
 
 	void KillCharacter(int Weapon = WEAPON_GAME, bool SendKillMsg = true);
@@ -103,7 +109,6 @@ public:
 	int m_LastKill;
 	int m_aLastCommands[4];
 	int m_LastCommandPos;
-	int m_LastWhisperTo;
 	int m_LastInvited;
 
 	int m_SendVoteIndex;
@@ -118,6 +123,9 @@ public:
 	// The snapped client info is the same for every snapping client, so it is cached
 	// and only rebuilt once the name, clan, country or tee infos have changed
 	void InvalidateClientInfo() { m_ClientInfoValid = false; }
+	const CNetObj_ClientInfo &ClientInfo();
+	CNetObj_PlayerInfo PlayerInfo(int SnappingClient);
+	CNetObj_DDNetPlayer DDNetPlayer(int SnappingClient);
 
 	int m_DieTick;
 	int m_PreviousDieTick;
@@ -156,7 +164,7 @@ private:
 	int m_Team;
 
 	// used for spectator mode
-	int m_SpectatorId;
+	int m_SpectatorId = SPEC_FREEVIEW;
 
 	int m_Paused;
 	int64_t m_ForcePauseTime;
@@ -203,6 +211,7 @@ public:
 	int m_ShowOthers;
 	bool m_ShowAll;
 	bool m_EnableSpectatorCount;
+	bool IsCountedAsSpectator() const;
 	vec2 m_ShowDistance;
 	bool m_SpecTeam;
 	bool m_NinjaJetpack;
@@ -225,6 +234,8 @@ public:
 	// effective radius for network clipping, updated every tick since it depends on the dynamic camera offset
 	vec2 m_NetworkClipRadius;
 	void UpdateNetworkClipRadius();
+	static constexpr vec2 MAX_CLIP_RADIUS = vec2(2400.0f, 1600.0f);
+	void LimitNetworkClipRadius();
 
 	int m_ChatScore;
 
@@ -262,7 +273,6 @@ public:
 	bool m_NotEligibleForFinish;
 	int64_t m_EligibleForFinishCheck;
 	bool m_VotedForPractice;
-	int m_SwapTargetsClientId; //Client ID of the swap target for the given player
 	bool m_BirthdayAnnounced;
 
 	int m_RescueMode;

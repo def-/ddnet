@@ -3,46 +3,62 @@
 #ifndef GAME_SERVER_EVENTHANDLER_H
 #define GAME_SERVER_EVENTHANDLER_H
 
+#include "event_mask.h"
+
 #include <engine/shared/protocol.h>
 
-#include <cstdint>
+#include <game/position_grid.h>
+
+#include <vector>
 
 class CEventHandler
 {
 	enum
 	{
 		MAX_EVENTS = 128,
-		MAX_DATASIZE = 128 * 64,
+		MAX_EVENT_SIZE = 32,
 	};
 
-	int m_aTypes[MAX_EVENTS]; // TODO: remove some of these arrays
-	int m_aOffsets[MAX_EVENTS];
-	int m_aSizes[MAX_EVENTS];
-	CClientMask m_aClientMasks[MAX_EVENTS];
-	char m_aData[MAX_DATASIZE];
+	class CEvent
+	{
+	public:
+		int m_Type;
+		int m_Size;
+		CEventMask m_Mask;
+		int m_aData[MAX_EVENT_SIZE / sizeof(int)];
+	};
+	std::vector<CEvent> m_vEvents;
+	size_t m_MaxEvents = 0;
 
 	class CGameContext *m_pGameServer;
 
-	int m_CurrentOffset;
-	int m_NumEvents;
+	bool m_KeepEvents = false;
+	size_t m_NumOldEvents = 0;
+	int m_NumSnaps = 0;
+	std::vector<int> m_vLastSnap;
+	CLayeredViewGrid m_ViewGrid{128.0f};
+
+	static void EventToSixup(int *pType, int *pSize, const char **ppData);
+	bool IsVisible(size_t Index, int SnappingClient) const;
+	void SnapEvent(size_t Index, int SnappingClient);
 
 public:
 	CGameContext *GameServer() const { return m_pGameServer; }
 	void SetGameServer(CGameContext *pGameServer);
 
 	CEventHandler();
-	void *Create(int Type, int Size, CClientMask Mask = CClientMask().set());
+	void *Create(int Type, int Size, const CEventMask &Mask);
 
 	template<typename T>
-	T *Create(CClientMask Mask = CClientMask().set())
+	T *Create(const CEventMask &Mask)
 	{
+		static_assert(sizeof(T) <= MAX_EVENT_SIZE);
 		return static_cast<T *>(Create(T::ms_MsgId, sizeof(T), Mask));
 	}
 
 	void Clear();
+	void PreSnap();
 	void Snap(int SnappingClient);
-
-	void EventToSixup(int *pType, int *pSize, const char **ppData);
 };
 
 #endif

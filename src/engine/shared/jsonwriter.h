@@ -113,6 +113,7 @@ public:
 	CJsonStringWriter() = default;
 	~CJsonStringWriter() override = default;
 	std::string &&GetOutputString();
+	size_t OutputSize() const { return m_OutputString.size(); }
 };
 
 #endif

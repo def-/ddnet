@@ -8,7 +8,7 @@
 
 const CPlayer *CInteractions::GetPlayer(const CGameContext *pGameServer, int ClientId) const
 {
-	dbg_assert(ClientId >= 0 && ClientId < MAX_CLIENTS, "invalid client id %d", ClientId);
+	dbg_assert(CheckClientId(ClientId), "invalid client id %d", ClientId);
 	return pGameServer->m_apPlayers[ClientId];
 }
 
@@ -55,6 +55,11 @@ void CInteractions::FillOwnerDisconnected()
 	// m_UniqueOwnerId = 0; // TODO: yes no maybe?
 }
 
+bool CInteractions::IsOwnerSuper(const CGameContext *pGameServer) const
+{
+	return m_DDRaceTeam == pGameServer->TeamSuper();
+}
+
 bool CInteractions::CanSee(const CGameContext *pGameServer, int ClientId) const
 {
 	const CPlayer *pPlayer = GetPlayer(pGameServer, ClientId);
@@ -67,7 +72,7 @@ bool CInteractions::CanSee(const CGameContext *pGameServer, int ClientId) const
 		{ // Actions of other players
 			if(pPlayer->m_ShowOthers == SHOW_OTHERS_ONLY_TEAM)
 			{
-				if(GetDDRaceTeam(pGameServer, ClientId) != m_DDRaceTeam && GetDDRaceTeam(pGameServer, ClientId) != TEAM_SUPER)
+				if(GetDDRaceTeam(pGameServer, ClientId) != m_DDRaceTeam && GetDDRaceTeam(pGameServer, ClientId) != pGameServer->TeamSuper())
 					return false; // In different teams
 			}
 			else if(pPlayer->m_ShowOthers == SHOW_OTHERS_OFF)
@@ -76,7 +81,7 @@ bool CInteractions::CanSee(const CGameContext *pGameServer, int ClientId) const
 					return false; // When in solo part don't show others
 				if(IsSolo(pGameServer, ClientId))
 					return false; // When in solo part don't show others
-				if(GetDDRaceTeam(pGameServer, ClientId) != m_DDRaceTeam && GetDDRaceTeam(pGameServer, ClientId) != TEAM_SUPER)
+				if(GetDDRaceTeam(pGameServer, ClientId) != m_DDRaceTeam && GetDDRaceTeam(pGameServer, ClientId) != pGameServer->TeamSuper())
 					return false; // In different teams
 			}
 		} // See everything of yourself
@@ -89,7 +94,7 @@ bool CInteractions::CanSee(const CGameContext *pGameServer, int ClientId) const
 				return false; // Player is currently dead
 			if(pPlayer->m_ShowOthers == SHOW_OTHERS_ONLY_TEAM)
 			{
-				if(GetDDRaceTeam(pGameServer, pPlayer->SpectatorId()) != m_DDRaceTeam && GetDDRaceTeam(pGameServer, pPlayer->SpectatorId()) != TEAM_SUPER)
+				if(GetDDRaceTeam(pGameServer, pPlayer->SpectatorId()) != m_DDRaceTeam && GetDDRaceTeam(pGameServer, pPlayer->SpectatorId()) != pGameServer->TeamSuper())
 					return false; // In different teams
 			}
 			else if(pPlayer->m_ShowOthers == SHOW_OTHERS_OFF)
@@ -98,7 +103,7 @@ bool CInteractions::CanSee(const CGameContext *pGameServer, int ClientId) const
 					return false; // When in solo part don't show others
 				if(IsSolo(pGameServer, pPlayer->SpectatorId()))
 					return false; // When in solo part don't show others
-				if(GetDDRaceTeam(pGameServer, pPlayer->SpectatorId()) != m_DDRaceTeam && GetDDRaceTeam(pGameServer, pPlayer->SpectatorId()) != TEAM_SUPER)
+				if(GetDDRaceTeam(pGameServer, pPlayer->SpectatorId()) != m_DDRaceTeam && GetDDRaceTeam(pGameServer, pPlayer->SpectatorId()) != pGameServer->TeamSuper())
 					return false; // In different teams
 			}
 		} // See everything of player you're spectating
@@ -107,7 +112,7 @@ bool CInteractions::CanSee(const CGameContext *pGameServer, int ClientId) const
 	{ // Freeview
 		if(pPlayer->m_SpecTeam)
 		{ // Show only players in own team when spectating
-			if(GetDDRaceTeam(pGameServer, ClientId) != m_DDRaceTeam && GetDDRaceTeam(pGameServer, ClientId) != TEAM_SUPER)
+			if(GetDDRaceTeam(pGameServer, ClientId) != m_DDRaceTeam && GetDDRaceTeam(pGameServer, ClientId) != pGameServer->TeamSuper())
 				return false; // in different teams
 		}
 	}
@@ -133,40 +138,32 @@ bool CInteractions::CanHit(const CGameContext *pGameServer, int ClientId) const
 	return true;
 }
 
-CClientMask CInteractions::CanSeeMask(const CGameContext *pGameServer) const
+static int SoloLayer(int ClientId)
 {
-	if(m_DDRaceTeam == TEAM_SUPER)
-	{
-		return CClientMask().set();
-	}
-
-	CClientMask Mask;
-	for(int i = 0; i < MAX_CLIENTS; ++i)
-	{
-		if(CanSee(pGameServer, i))
-		{
-			Mask.set(i);
-		}
-	}
-	return Mask;
+	return SERVER_MAX_DDRACE_TEAMS + ClientId;
 }
 
-CClientMask CInteractions::CanHitMask(const CGameContext *pGameServer) const
+int CInteractions::Layer(const CGameContext *pGameServer) const
 {
-	if(m_DDRaceTeam == TEAM_SUPER)
-	{
-		return CClientMask().set();
-	}
+	if(IsOwnerSuper(pGameServer))
+		return LAYER_EVERYONE;
+	return m_Solo ? SoloLayer(m_OwnerId) : m_DDRaceTeam;
+}
 
-	CClientMask Mask;
-	for(int i = 0; i < MAX_CLIENTS; ++i)
-	{
-		if(CanHit(pGameServer, i))
-		{
-			Mask.set(i);
-		}
-	}
-	return Mask;
+int CInteractions::VisibleLayers(const CGameContext *pGameServer, int ClientId, int *pLayers)
+{
+	const CPlayer *pPlayer = pGameServer->m_apPlayers[ClientId];
+	const int PlayerId = pPlayer->GetTeam() == TEAM_SPECTATORS || pPlayer->IsPaused() ? pPlayer->SpectatorId() : ClientId;
+	if(PlayerId < 0 || pPlayer->m_ShowOthers != SHOW_OTHERS_OFF || pGameServer->GetDDRaceTeam(PlayerId) == pGameServer->TeamSuper())
+		return 0;
+
+	pLayers[0] = LAYER_EVERYONE;
+	pLayers[1] = SoloLayer(PlayerId);
+	const CCharacter *pChr = pGameServer->GetPlayerChar(PlayerId);
+	if(pChr && pChr->Core()->m_Solo)
+		return 2;
+	pLayers[2] = pGameServer->GetDDRaceTeam(PlayerId);
+	return 3;
 }
 
 const CCharacter *CInteractions::OwnerCharacter(const CGameContext *pGameServer) const

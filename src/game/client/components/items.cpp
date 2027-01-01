@@ -494,7 +494,7 @@ void CItems::OnRender()
 			CGameWorld::CEntityIterator Iterator(&GameClient()->m_PrevPredictedWorld, CGameWorld::ENTTYPE_PROJECTILE);
 			while(CProjectile *pProj = static_cast<CProjectile *>(Iterator.Next()))
 			{
-				if(!IsSuper && pProj->m_Number > 0 && pProj->m_Number < (int)aSwitchers.size() && !aSwitchers[pProj->m_Number].m_aStatus[SwitcherTeam] && (pProj->m_Explosive ? BlinkingProjEx : BlinkingProj))
+				if(!IsSuper && pProj->m_Number > 0 && pProj->m_Number < (int)aSwitchers.size() && !aSwitchers[pProj->m_Number].m_vStatus[SwitcherTeam] && (pProj->m_Explosive ? BlinkingProjEx : BlinkingProj))
 					continue;
 
 				CProjectileData Data = pProj->GetData();
@@ -517,7 +517,7 @@ void CItems::OnRender()
 			CGameWorld::CEntityIterator Iterator(&GameClient()->m_PrevPredictedWorld, CGameWorld::ENTTYPE_PICKUP);
 			while(CPickup *pPickup = static_cast<CPickup *>(Iterator.Next()))
 			{
-				if(!IsSuper && pPickup->m_Layer == LAYER_SWITCH && pPickup->m_Number > 0 && pPickup->m_Number < (int)aSwitchers.size() && !aSwitchers[pPickup->m_Number].m_aStatus[SwitcherTeam] && BlinkingPickup)
+				if(!IsSuper && pPickup->m_Layer == LAYER_SWITCH && pPickup->m_Number > 0 && pPickup->m_Number < (int)aSwitchers.size() && !aSwitchers[pPickup->m_Number].m_vStatus[SwitcherTeam] && BlinkingPickup)
 					continue;
 
 				if(pPickup->InDDNetTile())
@@ -543,7 +543,7 @@ void CItems::OnRender()
 		if(Item.m_Type == NETOBJTYPE_PROJECTILE || Item.m_Type == NETOBJTYPE_DDRACEPROJECTILE || Item.m_Type == NETOBJTYPE_DDNETPROJECTILE)
 		{
 			CProjectileData Data = ExtractProjectileInfo(Item.m_Type, pData, &GameClient()->m_GameWorld, pEntEx);
-			bool Inactive = !IsSuper && Data.m_SwitchNumber > 0 && Data.m_SwitchNumber < (int)aSwitchers.size() && !aSwitchers[Data.m_SwitchNumber].m_aStatus[SwitcherTeam];
+			bool Inactive = !IsSuper && Data.m_SwitchNumber > 0 && Data.m_SwitchNumber < (int)aSwitchers.size() && !aSwitchers[Data.m_SwitchNumber].m_vStatus[SwitcherTeam];
 			if(Inactive && (Data.m_Explosive ? BlinkingProjEx : BlinkingProj))
 				continue;
 			if(UsePredicted)
@@ -571,7 +571,7 @@ void CItems::OnRender()
 			CPickupData Data = ExtractPickupInfo(Item.m_Type, pData, pEntEx);
 			if(!ScreenRectPickup.Inside(Data.m_Pos))
 				continue;
-			bool Inactive = !IsSuper && Data.m_SwitchNumber > 0 && Data.m_SwitchNumber < (int)aSwitchers.size() && !aSwitchers[Data.m_SwitchNumber].m_aStatus[SwitcherTeam];
+			bool Inactive = !IsSuper && Data.m_SwitchNumber > 0 && Data.m_SwitchNumber < (int)aSwitchers.size() && !aSwitchers[Data.m_SwitchNumber].m_vStatus[SwitcherTeam];
 
 			if(Inactive && BlinkingPickup)
 				continue;
@@ -597,7 +597,7 @@ void CItems::OnRender()
 			CLaserData Data = ExtractLaserInfo(Item.m_Type, pData, &GameClient()->m_GameWorld, pEntEx);
 			if(!IsLaserInside(Data))
 				continue;
-			bool Inactive = !IsSuper && Data.m_SwitchNumber > 0 && Data.m_SwitchNumber < (int)aSwitchers.size() && !aSwitchers[Data.m_SwitchNumber].m_aStatus[SwitcherTeam];
+			bool Inactive = !IsSuper && Data.m_SwitchNumber > 0 && Data.m_SwitchNumber < (int)aSwitchers.size() && !aSwitchers[Data.m_SwitchNumber].m_vStatus[SwitcherTeam];
 
 			bool IsEntBlink = false;
 			int EntStartTick = -1;

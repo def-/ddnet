@@ -35,7 +35,7 @@ CLaser::CLaser(CGameWorld *pGameWorld, vec2 Pos, vec2 Direction, float StartEner
 	CCharacter *pOwnerChar = GameServer()->GetPlayerChar(m_Owner);
 	m_BelongsToPracticeTeam = pOwnerChar && pOwnerChar->Teams()->IsPractice(pOwnerChar->Team());
 
-	CPlayer *pOwnerPlayer = (Owner >= 0 && Owner < MAX_CLIENTS) ? GameServer()->m_apPlayers[m_Owner] : nullptr;
+	CPlayer *pOwnerPlayer = CheckClientId(Owner) ? GameServer()->m_apPlayers[m_Owner] : nullptr;
 	m_InteractState.Init(Owner, pOwnerPlayer ? pOwnerPlayer->GetUniqueCid() : 0);
 	SyncInteractState();
 	GameWorld()->InsertEntity(this);
@@ -181,7 +181,7 @@ void CLaser::DoBounce()
 			if(m_Bounces > BounceNum)
 				m_Energy = -1;
 
-			GameServer()->CreateSound(m_Pos, SOUND_LASER_BOUNCE, m_InteractState.CanSeeMask(GameServer()));
+			GameServer()->CreateSound(m_Pos, SOUND_LASER_BOUNCE, CEventMask(m_InteractState, -1, CGameContext::FLAG_SIX | CGameContext::FLAG_SIXUP));
 		}
 	}
 	else
@@ -281,12 +281,22 @@ void CLaser::TickPaused()
 	++m_EvalTick;
 }
 
+bool CLaser::CanSnap(int SnappingClient)
+{
+	return SnappingClient == SERVER_DEMO_CLIENT || m_InteractState.CanSee(GameServer(), SnappingClient);
+}
+
+int CLaser::SnapLayer()
+{
+	return m_InteractState.Layer(GameServer());
+}
+
 void CLaser::Snap(int SnappingClient)
 {
 	if((NetworkClipped(SnappingClient) && NetworkClipped(SnappingClient, m_From)) || !GetId().has_value())
 		return;
 
-	if(SnappingClient != SERVER_DEMO_CLIENT && !m_InteractState.CanSee(GameServer(), SnappingClient))
+	if(!CanSnap(SnappingClient))
 		return;
 
 	int SnappingClientVersion = GameServer()->GetClientVersion(SnappingClient);
@@ -296,6 +306,12 @@ void CLaser::Snap(int SnappingClient)
 		m_Pos, m_From, m_EvalTick, m_Owner, LaserType, 0, m_Number);
 }
 
+void CLaser::SnapLine(vec2 *pFrom, vec2 *pTo)
+{
+	*pFrom = m_Pos;
+	*pTo = m_From;
+}
+
 void CLaser::SwapClients(int Client1, int Client2)
 {
 	m_Owner = m_Owner == Client1 ? Client2 : (m_Owner == Client2 ? Client1 : m_Owner);
@@ -303,7 +319,7 @@ void CLaser::SwapClients(int Client1, int Client2)
 
 void CLaser::SyncInteractState()
 {
-	CPlayer *pOwnerPlayer = (m_Owner >= 0 && m_Owner < MAX_CLIENTS) ? GameServer()->m_apPlayers[m_Owner] : nullptr;
+	CPlayer *pOwnerPlayer = CheckClientId(m_Owner) ? GameServer()->m_apPlayers[m_Owner] : nullptr;
 	CCharacter *pOwnerChar = GameServer()->GetPlayerChar(m_Owner);
 
 	// as long as the owner is connected

@@ -209,6 +209,8 @@ void CScore::SaveTeamScore(int Team, int *pClientIds, unsigned int Size, int Tim
 		if(GameServer()->m_apPlayers[pClientIds[i]]->m_NotEligibleForFinish)
 			return;
 	}
+	if(Size > MAX_CLIENTS)
+		return;
 
 	GameServer()->TeehistorianRecordTeamFinish(Team, TimeTicks);
 
@@ -378,7 +380,14 @@ void CScore::LoadTeam(const char *pCode, int ClientId)
 	}
 	if(!pController->Teams().IsValidTeamNumber(Team) || (g_Config.m_SvTeam != SV_TEAM_FORCED_SOLO && Team == TEAM_FLOCK))
 	{
-		GameServer()->SendChatTarget(ClientId, "You have to be in a team (from 1-127)");
+		char aBuf[64];
+		str_format(aBuf, sizeof(aBuf), "You have to be in a team (from 1-%d)", GameServer()->TeamSuper() - 1);
+		GameServer()->SendChatTarget(ClientId, aBuf);
+		return;
+	}
+	if(pController->Teams().TeamSize(Team) > MAX_CLIENTS)
+	{
+		GameServer()->SendChatTarget(ClientId, "There are too many players in your team");
 		return;
 	}
 	if(pController->Teams().GetTeamState(Team) != ETeamState::OPEN)
@@ -404,7 +413,7 @@ void CScore::LoadTeam(const char *pCode, int ClientId)
 	str_copy(Tmp->m_aMap, GameServer()->Map()->BaseName());
 	str_copy(Tmp->m_aRequestingPlayer, Server()->ClientName(ClientId));
 	Tmp->m_NumPlayer = 0;
-	for(int i = 0; i < MAX_CLIENTS; i++)
+	for(int i = 0; i < Server()->MaxClients(); i++)
 	{
 		if(pController->Teams().m_Core.Team(i) == Team)
 		{

@@ -11,7 +11,9 @@
 
 #include <engine/shared/config.h>
 
+#include <algorithm>
 #include <limits>
+#include <numeric>
 
 const char *CTuningParams::ms_apNames[] =
 	{
@@ -352,9 +354,10 @@ void CCharacterCore::Tick(bool UseInput, bool DoDeferredTick)
 		if(!m_HookHitDisabled && m_pWorld && m_Tuning.m_PlayerHooking && (m_HookState == HOOK_FLYING || !m_NewHook))
 		{
 			float Distance = 0.0f;
-			for(int i = 0; i < MAX_CLIENTS; i++)
+			int HookedPlayer = m_HookedPlayer;
+			for(int i : m_pWorld->CharactersNear(*this, m_HookPos, NewPos, PhysicalSize() + 2.0f, true))
 			{
-				CCharacterCore *pCharCore = m_pWorld->m_apCharacters[i];
+				CCharacterCore *pCharCore = m_pWorld->Character(i);
 				if(!pCharCore || pCharCore == this || (!(m_Super || pCharCore->m_Super) && ((m_Id != -1 && !m_pTeams->CanCollide(i, m_Id)) || pCharCore->m_Solo || m_Solo)))
 					continue;
 
@@ -363,17 +366,18 @@ void CCharacterCore::Tick(bool UseInput, bool DoDeferredTick)
 				{
 					if(distance(pCharCore->m_Pos, ClosestPoint) < PhysicalSize() + 2.0f)
 					{
-						if(m_HookedPlayer == -1 || distance(m_HookPos, pCharCore->m_Pos) < Distance)
+						if(HookedPlayer == -1 || distance(m_HookPos, pCharCore->m_Pos) < Distance)
 						{
 							m_TriggeredEvents |= COREEVENT_HOOK_ATTACH_PLAYER;
 							m_HookState = HOOK_GRABBED;
-							SetHookedPlayer(i);
+							HookedPlayer = i;
 							Distance = distance(m_HookPos, pCharCore->m_Pos);
 							m_AntiPingInterfereCallback(i, false);
 						}
 					}
 				}
 			}
+			SetHookedPlayer(HookedPlayer);
 		}
 
 		if(m_HookState == HOOK_FLYING)
@@ -412,7 +416,7 @@ void CCharacterCore::Tick(bool UseInput, bool DoDeferredTick)
 	{
 		if(m_HookedPlayer != -1 && m_pWorld)
 		{
-			CCharacterCore *pCharCore = m_pWorld->m_apCharacters[m_HookedPlayer];
+			CCharacterCore *pCharCore = m_pWorld->Character(m_HookedPlayer);
 			if(pCharCore && m_Id != -1 && m_pTeams->CanKeepHook(m_Id, pCharCore->m_Id))
 				m_HookPos = pCharCore->m_Pos;
 			else
@@ -450,7 +454,7 @@ void CCharacterCore::Tick(bool UseInput, bool DoDeferredTick)
 
 		// release hook (max default hook time is 1.25 s)
 		m_HookTick++;
-		if(m_HookedPlayer != -1 && (m_HookTick > SERVER_TICK_SPEED + SERVER_TICK_SPEED / 5 || (m_pWorld && !m_pWorld->m_apCharacters[m_HookedPlayer])))
+		if(m_HookedPlayer != -1 && (m_HookTick > SERVER_TICK_SPEED + SERVER_TICK_SPEED / 5 || (m_pWorld && !m_pWorld->Character(m_HookedPlayer))))
 		{
 			SetHookedPlayer(-1);
 			m_HookState = HOOK_RETRACTED;
@@ -466,9 +470,9 @@ void CCharacterCore::TickDeferred()
 {
 	if(m_pWorld)
 	{
-		for(int i = 0; i < MAX_CLIENTS; i++)
+		for(int i : m_pWorld->CharactersNear(*this, m_Pos, m_Pos, PhysicalSize() * 1.25f, false))
 		{
-			CCharacterCore *pCharCore = m_pWorld->m_apCharacters[i];
+			CCharacterCore *pCharCore = m_pWorld->Character(i);
 			if(!pCharCore)
 				continue;
 
@@ -537,6 +541,12 @@ void CCharacterCore::TickDeferred()
 
 void CCharacterCore::Move()
 {
+	const vec2 NewPos = MoveInMap();
+	MoveCollision(NewPos, FindColliders(NewPos));
+}
+
+vec2 CCharacterCore::MoveInMap()
+{
 	float RampValue = VelocityRamp(length(m_Vel) * 50, m_Tuning.m_VelrampStart, m_Tuning.m_VelrampRange, m_Tuning.m_VelrampCurvature);
 
 	m_Vel.x = m_Vel.x * RampValue;
@@ -569,22 +579,34 @@ void CCharacterCore::Move()
 
 	m_Vel.x = m_Vel.x * (1.0f / RampValue);
 
-	if(m_pWorld && (m_Super || (m_Tuning.m_PlayerCollision && !m_CollisionDisabled && !m_Solo)))
+	return NewPos;
+}
+
+std::span<const int> CCharacterCore::FindColliders(vec2 NewPos) const
+{
+	if(!m_pWorld)
+		return {};
+	return m_pWorld->CharactersNear(*this, m_Pos, NewPos, PhysicalSize(), false);
+}
+
+void CCharacterCore::MoveCollision(vec2 NewPos, std::span<const int> Colliders)
+{
+	if(m_pWorld && HasCollision())
 	{
 		// check player collision
 		float Distance = distance(m_Pos, NewPos);
 		if(Distance > 0)
 		{
-			const CCharacterCore *apColliders[MAX_CLIENTS];
-			int NumColliders = 0;
-			for(int ClientId = 0; ClientId < MAX_CLIENTS; ClientId++)
+			static thread_local std::vector<const CCharacterCore *> s_vpColliders;
+			s_vpColliders.clear();
+			for(const int ClientId : Colliders)
 			{
-				const CCharacterCore *pCharCore = m_pWorld->m_apCharacters[ClientId];
+				const CCharacterCore *pCharCore = m_pWorld->Character(ClientId);
 				if(!pCharCore || pCharCore == this)
 					continue;
 				if((!(pCharCore->m_Super || m_Super) && (m_Solo || pCharCore->m_Solo || pCharCore->m_CollisionDisabled || (m_Id != -1 && !m_pTeams->CanCollide(m_Id, ClientId)))))
 					continue;
-				apColliders[NumColliders++] = pCharCore;
+				s_vpColliders.push_back(pCharCore);
 			}
 
 			int End = Distance + 1;
@@ -593,9 +615,8 @@ void CCharacterCore::Move()
 			{
 				float a = i / Distance;
 				vec2 Pos = mix(m_Pos, NewPos, a);
-				for(int Collider = 0; Collider < NumColliders; Collider++)
+				for(const CCharacterCore *pCharCore : s_vpColliders)
 				{
-					const CCharacterCore *pCharCore = apColliders[Collider];
 					float D = distance(Pos, pCharCore->m_Pos);
 					if(D < PhysicalSize())
 					{
@@ -720,7 +741,7 @@ void CCharacterCore::SetHookedPlayer(int HookedPlayer)
 	{
 		if(m_HookedPlayer != -1 && m_Id != -1 && m_pWorld)
 		{
-			CCharacterCore *pCharCore = m_pWorld->m_apCharacters[m_HookedPlayer];
+			CCharacterCore *pCharCore = m_pWorld->Character(m_HookedPlayer);
 			if(pCharCore)
 			{
 				pCharCore->m_AttachedPlayers.erase(m_Id);
@@ -728,7 +749,7 @@ void CCharacterCore::SetHookedPlayer(int HookedPlayer)
 		}
 		if(HookedPlayer != -1 && m_Id != -1 && m_pWorld)
 		{
-			CCharacterCore *pCharCore = m_pWorld->m_apCharacters[HookedPlayer];
+			CCharacterCore *pCharCore = m_pWorld->Character(HookedPlayer);
 			if(pCharCore)
 			{
 				pCharCore->m_AttachedPlayers.insert(m_Id);
@@ -750,11 +771,11 @@ bool CCharacterCore::IsSwitchActiveCb(unsigned char Number, void *pUser)
 	CCharacterCore *pThis = (CCharacterCore *)pUser;
 	if(pThis->m_pWorld && !pThis->m_pWorld->m_vSwitchers.empty())
 		if(pThis->m_Id != -1 && pThis->m_pTeams->Team(pThis->m_Id) != pThis->m_pTeams->TeamSuper())
-			return pThis->m_pWorld->m_vSwitchers[Number].m_aStatus[pThis->m_pTeams->Team(pThis->m_Id)];
+			return pThis->m_pWorld->m_vSwitchers[Number].m_vStatus[pThis->m_pTeams->Team(pThis->m_Id)];
 	return false;
 }
 
-void CWorldCore::InitSwitchers(int HighestSwitchNumber)
+void CWorldCore::InitSwitchers(int HighestSwitchNumber, int NumTeams)
 {
 	if(HighestSwitchNumber > 0)
 		m_vSwitchers.resize(HighestSwitchNumber + 1);
@@ -764,14 +785,85 @@ void CWorldCore::InitSwitchers(int HighestSwitchNumber)
 	for(auto &Switcher : m_vSwitchers)
 	{
 		Switcher.m_Initial = true;
-		for(int j = 0; j < NUM_DDRACE_TEAMS; j++)
-		{
-			Switcher.m_aStatus[j] = true;
-			Switcher.m_aEndTick[j] = 0;
-			Switcher.m_aType[j] = 0;
-			Switcher.m_aLastUpdateTick[j] = 0;
-		}
+		Switcher.m_vStatus.assign(NumTeams, true);
+		Switcher.m_vEndTick.assign(NumTeams, 0);
+		Switcher.m_vType.assign(NumTeams, 0);
+		Switcher.m_vLastUpdateTick.assign(NumTeams, 0);
+		Switcher.m_NextEndTick = 0;
 	}
+}
+
+void CWorldCore::InitCharacters(int MaxClients)
+{
+	m_vpCharacters.assign(MaxClients, nullptr);
+	m_vClientIds.resize(MaxClients);
+	std::iota(m_vClientIds.begin(), m_vClientIds.end(), 0);
+
+	m_UseGrid = MaxClients > MAX_CLIENTS;
+	m_NumSuper = 0;
+	if(m_UseGrid)
+	{
+		m_Grid.Init(MaxClients);
+	}
+}
+
+void CWorldCore::SetCharacter(int ClientId, CCharacterCore *pCharacter)
+{
+	m_vpCharacters[ClientId] = pCharacter;
+	UpdateCharacter(ClientId);
+}
+
+int CWorldCore::CurrentLayer(const CCharacterCore &Core) const
+{
+	const CTeamsCore *pTeams = Core.TeamsCore();
+	const int Team = pTeams->Team(Core.m_Id);
+	if(Core.m_Super || Team == pTeams->TeamSuper())
+		return LAYER_SUPER;
+	if(Core.m_Solo || pTeams->GetSolo(Core.m_Id) || pTeams->IsCrowded(Core.m_Id))
+		return LAYER_SOLO;
+	return LAYER_TEAMS + Team;
+}
+
+bool CWorldCore::NeedsUpdate(int ClientId) const
+{
+	const CCharacterCore *pCharacter = m_vpCharacters[ClientId];
+	return m_UseGrid && (!pCharacter || m_Grid.NeedsUpdate(ClientId, CurrentLayer(*pCharacter), pCharacter->m_Pos));
+}
+
+void CWorldCore::UpdateCharacter(int ClientId)
+{
+	if(!m_UseGrid)
+		return;
+
+	const CCharacterCore *pCharacter = m_vpCharacters[ClientId];
+	if(Layer(ClientId) == LAYER_SUPER)
+		m_NumSuper--;
+	if(pCharacter)
+		m_Grid.Update(ClientId, CurrentLayer(*pCharacter), pCharacter->m_Pos);
+	else
+		m_Grid.Remove(ClientId);
+	if(Layer(ClientId) == LAYER_SUPER)
+		m_NumSuper++;
+}
+
+const std::vector<int> &CWorldCore::CharactersNear(const CCharacterCore &Core, vec2 From, vec2 To, float Radius, bool IsHook) const
+{
+	if(!m_UseGrid)
+		return m_vClientIds;
+	const int CoreLayer = CurrentLayer(Core);
+	if(CoreLayer == LAYER_SUPER)
+		return m_vClientIds;
+
+	static thread_local std::vector<int> s_vNearClientIds;
+	s_vNearClientIds.clear();
+	if(CoreLayer != LAYER_SOLO && (IsHook || Core.HasCollision()))
+		m_Grid.Find(From, To, Radius, CoreLayer, s_vNearClientIds);
+	if(HasSuper())
+		m_Grid.Find(From, To, Radius, LAYER_SUPER, s_vNearClientIds);
+	if(Core.HookedPlayer() != -1 && std::find(s_vNearClientIds.begin(), s_vNearClientIds.end(), Core.HookedPlayer()) == s_vNearClientIds.end())
+		s_vNearClientIds.push_back(Core.HookedPlayer());
+	std::sort(s_vNearClientIds.begin(), s_vNearClientIds.end());
+	return s_vNearClientIds;
 }
 
 const CTuningParams CTuningParams::DEFAULT;

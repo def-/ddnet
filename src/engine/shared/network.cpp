@@ -8,6 +8,7 @@
 #include <base/bytes.h>
 #include <base/dbg.h>
 #include <base/io.h>
+#include <base/lock.h>
 #include <base/mem.h>
 #include <base/net.h>
 #include <base/secure.h>
@@ -190,6 +191,19 @@ void CNetBase::SendPacketConnlessWithToken7(NETSOCKET Socket, NETADDR *pAddr, co
 	net_udp_send(Socket, pAddr, aBuffer, DataSize + DATA_OFFSET);
 }
 
+static CLock gs_DataLogLock;
+
+static void WriteLog(const IOHANDLE &File, int Type, const void *pData, int Size)
+{
+	const CLockScope Lock(gs_DataLogLock);
+	if(!File)
+		return;
+	io_write(File, &Type, sizeof(Type));
+	io_write(File, &Size, sizeof(Size));
+	io_write(File, pData, Size);
+	io_flush(File);
+}
+
 void CNetBase::SendPacket(NETSOCKET Socket, NETADDR *pAddr, CNetPacketConstruct *pPacket, SECURITY_TOKEN SecurityToken, bool Sixup)
 {
 	dbg_assert(IsValidConnectionOrientedPacket(pPacket), "Invalid packet to send. Flags=%d Ack=%d NumChunks=%d Size=%d",
@@ -200,13 +214,7 @@ void CNetBase::SendPacket(NETSOCKET Socket, NETADDR *pAddr, CNetPacketConstruct 
 
 	// log the data
 	if(ms_DataLogSent)
-	{
-		int Type = 1;
-		io_write(ms_DataLogSent, &Type, sizeof(Type));
-		io_write(ms_DataLogSent, &pPacket->m_DataSize, sizeof(pPacket->m_DataSize));
-		io_write(ms_DataLogSent, &pPacket->m_aChunkData, pPacket->m_DataSize);
-		io_flush(ms_DataLogSent);
-	}
+		WriteLog(ms_DataLogSent, 1, pPacket->m_aChunkData, pPacket->m_DataSize);
 
 	int HeaderSize = NET_PACKETHEADERSIZE;
 	if(Sixup)
@@ -259,13 +267,7 @@ void CNetBase::SendPacket(NETSOCKET Socket, NETADDR *pAddr, CNetPacketConstruct 
 
 		// log raw socket data
 		if(ms_DataLogSent)
-		{
-			int Type = 0;
-			io_write(ms_DataLogSent, &Type, sizeof(Type));
-			io_write(ms_DataLogSent, &FinalSize, sizeof(FinalSize));
-			io_write(ms_DataLogSent, aBuffer, FinalSize);
-			io_flush(ms_DataLogSent);
-		}
+			WriteLog(ms_DataLogSent, 0, aBuffer, FinalSize);
 	}
 }
 
@@ -299,13 +301,7 @@ int CNetBase::UnpackPacket(unsigned char *pBuffer, int Size, CNetPacketConstruct
 
 	// log the data
 	if(ms_DataLogRecv)
-	{
-		int Type = 0;
-		io_write(ms_DataLogRecv, &Type, sizeof(Type));
-		io_write(ms_DataLogRecv, &Size, sizeof(Size));
-		io_write(ms_DataLogRecv, pBuffer, Size);
-		io_flush(ms_DataLogRecv);
-	}
+		WriteLog(ms_DataLogRecv, 0, pBuffer, Size);
 
 	// read the packet
 	pPacket->m_Flags = *Flags;
@@ -400,13 +396,7 @@ int CNetBase::UnpackPacket(unsigned char *pBuffer, int Size, CNetPacketConstruct
 
 	// log the data
 	if(ms_DataLogRecv)
-	{
-		int Type = 1;
-		io_write(ms_DataLogRecv, &Type, sizeof(Type));
-		io_write(ms_DataLogRecv, &pPacket->m_DataSize, sizeof(pPacket->m_DataSize));
-		io_write(ms_DataLogRecv, pPacket->m_aChunkData, pPacket->m_DataSize);
-		io_flush(ms_DataLogRecv);
-	}
+		WriteLog(ms_DataLogRecv, 1, pPacket->m_aChunkData, pPacket->m_DataSize);
 
 	// return success
 	return 0;
@@ -519,6 +509,7 @@ void CNetBase::CloseLog()
 	if(ms_DataLogSent)
 	{
 		dbg_msg("network", "stopped logging sent packages");
+		const CLockScope Lock(gs_DataLogLock);
 		io_close(ms_DataLogSent);
 		ms_DataLogSent = nullptr;
 	}
@@ -526,6 +517,7 @@ void CNetBase::CloseLog()
 	if(ms_DataLogRecv)
 	{
 		dbg_msg("network", "stopped logging recv packages");
+		const CLockScope Lock(gs_DataLogLock);
 		io_close(ms_DataLogRecv);
 		ms_DataLogRecv = nullptr;
 	}

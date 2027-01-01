@@ -6,6 +6,9 @@
 #include "dbg.h"
 #include "windows.h"
 
+#include <algorithm>
+#include <thread>
+
 #if defined(CONF_FAMILY_UNIX)
 #include <pthread.h>
 #include <sched.h>
@@ -169,4 +172,16 @@ void thread_detach(void *thread)
 #else
 #error not implemented
 #endif
+}
+
+int thread_num_cpus()
+{
+#if defined(CONF_PLATFORM_LINUX)
+	cpu_set_t cpus;
+	if(sched_getaffinity(0, sizeof(cpus), &cpus) == 0)
+	{
+		return CPU_COUNT(&cpus);
+	}
+#endif
+	return std::max<int>(std::thread::hardware_concurrency(), 1);
 }

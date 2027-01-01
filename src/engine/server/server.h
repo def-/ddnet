@@ -20,9 +20,14 @@
 #include <engine/shared/protocol.h>
 #include <engine/shared/snapshot.h>
 #include <engine/shared/uuid_manager.h>
+#include <engine/shared/worker_threads.h>
 
+#include <atomic>
+#include <deque>
+#include <map>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 #if defined(CONF_UPNP)
@@ -98,6 +103,7 @@ public:
 	enum
 	{
 		MAX_RCONCMD_SEND = 16,
+		MAX_QUEUED_RCON_LINES = 2 * SERVER_MAX_CLIENTS,
 	};
 
 	enum class EDnsblState
@@ -134,12 +140,14 @@ public:
 		class CInput
 		{
 		public:
-			int m_aData[MAX_INPUT_SIZE];
-			int m_GameTick; // the tick that was chosen for the input
+			int m_aData[MIN_INPUT_SIZE];
 		};
+
+		CClient();
 
 		// connection state info
 		int m_State;
+		int m_PrevState;
 		int m_Latency;
 		int m_SnapRate;
 
@@ -152,11 +160,15 @@ public:
 
 		int m_LastAckedSnapshot;
 		int m_LastInputTick;
-		CSnapshotStorage m_Snapshots;
+		int64_t m_LastInputTime = 0;
+		int64_t m_KnownDelay = 0;
+		std::shared_ptr<CSnapshotStorage> m_pSnapshots;
 
 		CNetMsg_Sv_PreInput m_LastPreInput = {};
 		CInput m_LatestInput;
 		CInput m_aInputs[200]; // TODO: handle input better
+		int m_aInputTicks[200];
+		const int *m_pTickInput;
 		int m_CurrentInput;
 
 		char m_aName[MAX_NAME_LENGTH];
@@ -172,6 +184,8 @@ public:
 		int m_NextMapChunk;
 		// map data chunks sent since the last map change
 		int m_NumMapChunks;
+		std::vector<int> m_vMapRequests;
+		int64_t m_MapDownload = -1;
 		// per-tick preinput budget
 		int m_PreInputsTick;
 		int m_NumPreInputs;
@@ -206,7 +220,10 @@ public:
 		CUuid m_ConnectionId;
 		int64_t m_RedirectDropTime;
 
-		int m_aIdMap[LEGACY_MAX_CLIENTS];
+		std::unique_ptr<CDemoRecorder> m_pDemoRecorder;
+		bool IsRecording() const { return m_pDemoRecorder && m_pDemoRecorder->IsRecording(); }
+
+		int m_aIdMap[MAX_CLIENTS];
 		int m_aReverseIdMap[MAX_CLIENTS];
 
 		// DNSBL
@@ -223,11 +240,59 @@ public:
 
 	IConsole::EAccessLevel ConsoleAccessLevel(int ClientId) const;
 
-	CClient m_aClients[MAX_CLIENTS];
+	std::vector<CClient> m_vClients;
+	std::vector<int> m_vAuthedClientIds;
+	std::map<int, std::deque<std::string>> m_QueuedRconLines;
+	void InitClients(int MaxClients);
+	CWorkerThreads m_WorkerThreads;
+
+	std::vector<uint8_t> m_vParallelInputs;
+	void HandleEarlyInputs();
+	void HandleInputs();
+
+	std::unordered_multimap<size_t, int> m_ClientsByName;
+	void StoreClientName(int ClientId, const char *pName);
 
 	CSnapshotDelta m_SnapshotDelta;
 	CSnapshotDelta m_SnapshotDeltaSixup;
-	CSnapshotBuilder m_SnapshotBuilder;
+	class CSnapshotThread
+	{
+	public:
+		CSnapshotBuilder m_Builder;
+		CSnapshotBuffer m_Data;
+		CSnapshotDeltaBuffer m_DeltaData;
+		char m_aCompData[CSnapshot::MAX_SIZE];
+		CSnapPlayers m_Players;
+	};
+	std::vector<std::unique_ptr<CSnapshotThread>> m_vpSnapshotThreads;
+	static thread_local CSnapshotBuilder *ms_pSnapshotBuilder;
+	std::vector<int> m_vSnapshotQueue;
+	std::vector<uint8_t> m_vSnapshotQueued;
+	int m_LastSnapshotTick = 0;
+	float m_SnapshotSizeLimit = 1.0f;
+	float m_SnapshotSizeFactor = 1.0f;
+	uint64_t m_LastUploadBytes = 0;
+	int m_MaxMapChunks = 0;
+	int m_NumMapChunksLeft = 0;
+	void UpdateUploadLimits();
+	class CUnsentSnapshot
+	{
+	public:
+		int m_ClientId;
+		bool m_Sixup;
+		int m_Tick;
+		int m_DeltaTick;
+		std::shared_ptr<const CSnapshotStorage> m_pSnapshots;
+		const CSnapshot *m_pSnapshot;
+		CSnapPlayers *m_pPlayers;
+		const CSnapPlayers *m_pLastPlayers;
+		const CSnapshot *m_pDeltashot;
+		const CSnapPlayers *m_pDeltaPlayers;
+		CNetSender m_Sender;
+	};
+	std::vector<CUnsentSnapshot> m_vUnsentSnapshots;
+	int m_MaxSnapshots;
+	std::vector<std::atomic<int>> m_vSnapshotSizes;
 	CSnapIdPool m_IdPool;
 	CNetServer m_NetServer;
 	CEcon m_Econ;
@@ -235,6 +300,8 @@ public:
 	CServerBan m_ServerBan;
 
 	int64_t m_GameStartTime;
+
+	int64_t m_TotalDelay = 0;
 	int64_t m_StartTime;
 
 	enum
@@ -267,9 +334,9 @@ public:
 
 	enum
 	{
-		RECORDER_MANUAL = MAX_CLIENTS,
-		RECORDER_AUTO = MAX_CLIENTS + 1,
-		NUM_RECORDERS = MAX_CLIENTS + 2,
+		RECORDER_MANUAL = 0,
+		RECORDER_AUTO,
+		NUM_RECORDERS,
 	};
 
 	SHA256_DIGEST m_aCurrentMapSha256[NUM_MAP_TYPES];
@@ -332,6 +399,7 @@ public:
 	bool GetClientInfo(int ClientId, CClientInfo *pInfo) const override;
 	void SetClientDDNetVersion(int ClientId, int DDNetVersion) override;
 	const NETADDR *ClientAddr(int ClientId) const override;
+	std::vector<int> ClientsWithSameAddr(int ClientId) const override;
 	const std::array<char, NETADDR_MAXSTRSIZE> &ClientAddrStringImpl(int ClientId, bool IncludePort) const override;
 	const char *ClientName(int ClientId) const override;
 	const char *ClientClan(int ClientId) const override;
@@ -341,12 +409,15 @@ public:
 	int Port() const override;
 	int MaxClients() const override;
 	int ClientCount() const override;
-	int DistinctClientCount() const override;
+	bool HasDistinctClients() const override;
 
 	int GetClientVersion(int ClientId) const override;
 	int SendMsg(CMsgPacker *pMsg, int Flags, int ClientId) override;
 
 	void DoSnapshot();
+	void DoSnapshotQueue();
+	void CreateSnapshot(int ClientId, bool IsGlobalSnap, CSnapshotThread &Thread, CUnsentSnapshot *pUnsent);
+	void SendSnapshot(const CUnsentSnapshot &Unsent, CSnapshotThread &Thread, CNetSender *pSender);
 
 	static int NewClientCallback(int ClientId, void *pUser, bool Sixup);
 	static int NewClientNoAuthCallback(int ClientId, void *pUser);
@@ -359,10 +430,15 @@ public:
 	void SendRconType(int ClientId, bool UsernameReq);
 	void SendCapabilities(int ClientId);
 	void SendMap(int ClientId);
-	void SendMapData(int ClientId, int Chunk);
+	bool SendMapData(int ClientId, int Chunk);
+	std::map<int64_t, int> m_MapRequests;
+	int64_t m_NumMapDownloads = 0;
+	void RequestMapData(int ClientId, int Chunk);
+	void SendRequestedMapData();
 	void SendMapReload(int ClientId);
 	void SendConnectionReady(int ClientId);
 	void SendRconLine(int ClientId, const char *pLine);
+	void SendQueuedRconLines();
 	// Accepts -1 as ClientId to mean "all clients with at least auth level admin"
 	void SendRconLogLine(int ClientId, const CLogMessage *pMessage);
 
@@ -389,7 +465,8 @@ public:
 
 	bool CheckReservedSlotAuth(int ClientId, const char *pPassword);
 	bool TakePreInputBudget(int ClientId);
-	void ProcessClientPacket(CNetChunk *pPacket);
+	bool CanHandleParallel(const CNetChunk &Packet) const;
+	void ProcessClientPacket(const CNetChunk *pPacket, int64_t RecvTime);
 	void OnNetMsgClientVer(int ClientId, CUuid *pConnectionId, int DDNetVersion, const char *pDDNetVersionStr);
 	void OnNetMsgInfo(int ClientId, const char *pVersion, const char *pPasswordOrNullptr);
 	void OnNetMsgReady(int ClientId);
@@ -420,7 +497,7 @@ public:
 	};
 	CCache m_aServerInfoCache[3 * 2];
 	CCache m_aSixupServerInfoCache[2];
-	bool m_ServerInfoNeedsUpdate = false;
+	std::atomic<bool> m_ServerInfoNeedsUpdate = false;
 	bool m_ServerInfoNeedsResend = false;
 
 	void FillAntibot(CAntibotRoundData *pData) override;
@@ -436,6 +513,9 @@ public:
 	std::optional<bool> RateLimitServerInfoConnless();
 	void UpdateRegisterServerInfo();
 	void UpdateServerInfo(bool Resend);
+	int64_t m_LastServerInfoUpdate = 0;
+	int m_ServerInfoPlayerCount = 0;
+	int m_ServerInfoClientCount = 0;
 
 	void PumpNetwork();
 
@@ -507,15 +587,17 @@ public:
 
 	void RegisterCommands();
 
+	const CSnapshot *LastSnapshot(int ClientId) const override;
+	float SnapshotLoad(int ClientId) const override;
 	std::optional<int> SnapNewId() override;
 	void SnapFreeId(int Id) override;
 	bool SnapNewItem(int Type, int Id, const void *pData, int Size) override;
+	int SnapItemType(int Type) override;
 	void SnapSetStaticsize(int ItemType, int Size) override;
 	void SnapSetStaticsize7(int ItemType, int Size) override;
 
 	// DDRace
 
-	int m_aPrevStates[MAX_CLIENTS];
 	const char *GetAnnouncementLine() override;
 	void ReadAnnouncementsFile();
 
@@ -524,26 +606,27 @@ public:
 
 	int *GetIdMap(int ClientId) override;
 	int *GetReverseIdMap(int ClientId) override;
+	CWorkerThreads *WorkerThreads() override { return &m_WorkerThreads; }
 
 	void InitDnsbl(int ClientId);
 	bool DnsblWhite(int ClientId) override
 	{
-		return m_aClients[ClientId].m_DnsblState == EDnsblState::NONE ||
-		       m_aClients[ClientId].m_DnsblState == EDnsblState::WHITELISTED;
+		return m_vClients[ClientId].m_DnsblState == EDnsblState::NONE ||
+		       m_vClients[ClientId].m_DnsblState == EDnsblState::WHITELISTED;
 	}
 	bool DnsblPending(int ClientId) override
 	{
-		return m_aClients[ClientId].m_DnsblState == EDnsblState::PENDING;
+		return m_vClients[ClientId].m_DnsblState == EDnsblState::PENDING;
 	}
 	bool DnsblBlack(int ClientId) override
 	{
-		return m_aClients[ClientId].m_DnsblState == EDnsblState::BLACKLISTED;
+		return m_vClients[ClientId].m_DnsblState == EDnsblState::BLACKLISTED;
 	}
 
 	static bool CanClientUseCommandCallback(int ClientId, const IConsole::ICommandInfo *pCommand, void *pUser);
 	bool CanClientUseCommand(int ClientId, const IConsole::ICommandInfo *pCommand) const;
 	void AuthRemoveKey(int KeySlot);
-	bool ClientPrevIngame(int ClientId) override { return m_aPrevStates[ClientId] == CClient::STATE_INGAME; }
+	bool ClientPrevIngame(int ClientId) override { return m_vClients[ClientId].m_PrevState == CClient::STATE_INGAME; }
 	const char *GetNetErrorString(int ClientId) override { return m_NetServer.ErrorString(ClientId); }
 	void ResetNetErrorString(int ClientId) override { m_NetServer.ResetErrorString(ClientId); }
 	bool SetTimedOut(int ClientId, int OrigId) override;
@@ -554,9 +637,10 @@ public:
 	bool ErrorShutdown() const { return m_aErrorShutdownReason[0] != 0; }
 	void SetErrorShutdown(const char *pReason) override;
 
-	bool IsSixup(int ClientId) const override { return ClientId != SERVER_DEMO_CLIENT && m_aClients[ClientId].m_Sixup; }
+	bool IsSixup(int ClientId) const override { return ClientId != SERVER_DEMO_CLIENT && m_vClients[ClientId].m_Sixup; }
 	int GetMaxClients(int ClientId) const override;
 	bool ClientSupportsServerMaxClients(int ClientId) const override;
+	bool CanUseClientIds(int ClientId) const;
 
 	void SetLoggers(std::shared_ptr<ILogger> &&pFileLogger, std::shared_ptr<ILogger> &&pStdoutLogger);
 

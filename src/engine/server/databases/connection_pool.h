@@ -4,6 +4,8 @@
 #include <base/sphore.h>
 #include <base/types.h>
 
+#include <engine/shared/protocol.h>
+
 #include <atomic>
 #include <memory>
 #include <vector>
@@ -126,7 +128,7 @@ private:
 		CSemaphore m_NumWorker;
 
 		// spsc queue with additional backup worker to look at queries first.
-		std::unique_ptr<struct CSqlExecData> m_aQueries[512];
+		std::unique_ptr<struct CSqlExecData> m_aQueries[4 * SERVER_MAX_CLIENTS];
 	};
 
 	std::shared_ptr<CSharedData> m_pShared;

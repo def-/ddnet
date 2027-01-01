@@ -14,6 +14,7 @@ public:
 
 	void Reset() override;
 	void Tick() override;
+	bool TickWithoutEffects() override;
 	void TickPaused() override;
 	void Snap(int SnappingClient) override;
 

@@ -25,6 +25,18 @@ private:
 	unsigned char m_aBuffer[1024 * 64];
 };
 
+class CTeehistorianSmallPacker : public CAbstractPacker
+{
+public:
+	CTeehistorianSmallPacker() :
+		CAbstractPacker(m_aBuffer, sizeof(m_aBuffer))
+	{
+	}
+
+private:
+	unsigned char m_aBuffer[128];
+};
+
 static const char TEEHISTORIAN_NAME[] = "teehistorian@ddnet.tw";
 static const CUuid TEEHISTORIAN_UUID = CalculateUuid(TEEHISTORIAN_NAME);
 static const char TEEHISTORIAN_VERSION[] = "2";
@@ -295,7 +307,7 @@ void CTeeHistorian::RecordPlayer(int ClientId, const CNetObj_CharacterCore *pCha
 	{
 		EnsureTickWrittenPlayerData(ClientId);
 
-		CTeehistorianPacker Buffer;
+		CTeehistorianSmallPacker Buffer;
 		Buffer.Reset();
 		if(pPrev->m_Alive)
 		{
@@ -338,7 +350,7 @@ void CTeeHistorian::RecordDeadPlayer(int ClientId)
 	{
 		EnsureTickWrittenPlayerData(ClientId);
 
-		CTeehistorianPacker Buffer;
+		CTeehistorianSmallPacker Buffer;
 		Buffer.Reset();
 		Buffer.AddInt(-TEEHISTORIAN_PLAYER_OLD);
 		Buffer.AddInt(ClientId);
@@ -359,7 +371,7 @@ void CTeeHistorian::RecordPlayerTeam(int ClientId, int Team)
 
 		EnsureTickWritten();
 
-		CTeehistorianPacker Buffer;
+		CTeehistorianSmallPacker Buffer;
 		Buffer.Reset();
 		Buffer.AddInt(ClientId);
 		Buffer.AddInt(Team);
@@ -381,7 +393,7 @@ void CTeeHistorian::RecordTeamPractice(int Team, bool Practice)
 
 		EnsureTickWritten();
 
-		CTeehistorianPacker Buffer;
+		CTeehistorianSmallPacker Buffer;
 		Buffer.Reset();
 		Buffer.AddInt(Team);
 		Buffer.AddInt(Practice);
@@ -397,7 +409,14 @@ void CTeeHistorian::RecordTeamPractice(int Team, bool Practice)
 
 void CTeeHistorian::Write(const void *pData, int DataSize)
 {
-	m_pfnWriteCallback(pData, DataSize, m_pWriteCallbackUserdata);
+	if(m_State == STATE_START || m_State == STATE_BEFORE_TICK)
+	{
+		m_pfnWriteCallback(pData, DataSize, m_pWriteCallbackUserdata);
+		return;
+	}
+
+	const unsigned char *pBytes = static_cast<const unsigned char *>(pData);
+	m_vTickData.insert(m_vTickData.end(), pBytes, pBytes + DataSize);
 }
 
 void CTeeHistorian::EnsureTickWritten()
@@ -442,7 +461,7 @@ void CTeeHistorian::BeginInputs()
 
 void CTeeHistorian::RecordPlayerInput(int ClientId, uint32_t UniqueClientId, const CNetObj_PlayerInput *pInput)
 {
-	CTeehistorianPacker Buffer;
+	CTeehistorianSmallPacker Buffer;
 
 	CTeehistorianPlayer *pPrev = &m_aPrevPlayers[ClientId];
 	CNetObj_PlayerInput DiffInput;
@@ -737,6 +756,12 @@ void CTeeHistorian::EndTick()
 {
 	dbg_assert(m_State == STATE_BEFORE_ENDTICK, "invalid teehistorian state");
 	m_State = STATE_BEFORE_TICK;
+
+	if(!m_vTickData.empty())
+	{
+		Write(m_vTickData.data(), m_vTickData.size());
+		m_vTickData.clear();
+	}
 }
 
 void CTeeHistorian::RecordDDNetVersionOld(int ClientId, int DDNetVersion)

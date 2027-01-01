@@ -38,6 +38,7 @@ public:
 	void Reset() override;
 	void Tick() override;
 	void Snap(int SnappingClient) override;
+	void SnapLine(vec2 *pFrom, vec2 *pTo) override;
 	void SwapClients(int Client1, int Client2) override;
 	ESaveResult BlocksSave(int ClientId) override;
 };

@@ -12,6 +12,7 @@
 #include <base/io.h>
 #include <base/logger.h>
 #include <base/secure.h>
+#include <base/thread.h>
 
 #include <engine/config.h>
 #include <engine/console.h>
@@ -74,8 +75,8 @@ template<class T>
 int CServerBan::BanExt(T *pBanPool, const typename T::CDataType *pData, int Seconds, const char *pReason, bool VerbatimReason)
 {
 	// validate address
-	if(Server()->m_RconClientId >= 0 && Server()->m_RconClientId < MAX_CLIENTS &&
-		Server()->m_aClients[Server()->m_RconClientId].m_State != CServer::CClient::STATE_EMPTY)
+	if(Server()->m_RconClientId >= 0 && Server()->m_RconClientId < Server()->MaxClients() &&
+		Server()->m_vClients[Server()->m_RconClientId].m_State != CServer::CClient::STATE_EMPTY)
 	{
 		if(NetMatch(pData, Server()->ClientAddr(Server()->m_RconClientId)))
 		{
@@ -83,9 +84,9 @@ int CServerBan::BanExt(T *pBanPool, const typename T::CDataType *pData, int Seco
 			return -1;
 		}
 
-		for(int i = 0; i < MAX_CLIENTS; ++i)
+		for(int i = 0; i < Server()->MaxClients(); ++i)
 		{
-			if(i == Server()->m_RconClientId || Server()->m_aClients[i].m_State == CServer::CClient::STATE_EMPTY)
+			if(i == Server()->m_RconClientId || Server()->m_vClients[i].m_State == CServer::CClient::STATE_EMPTY)
 				continue;
 
 			if(Server()->GetAuthedState(i) >= Server()->m_RconAuthLevel && NetMatch(pData, Server()->ClientAddr(i)))
@@ -97,9 +98,9 @@ int CServerBan::BanExt(T *pBanPool, const typename T::CDataType *pData, int Seco
 	}
 	else if(Server()->m_RconClientId == IServer::RCON_CID_VOTE)
 	{
-		for(int i = 0; i < MAX_CLIENTS; ++i)
+		for(int i = 0; i < Server()->MaxClients(); ++i)
 		{
-			if(Server()->m_aClients[i].m_State == CServer::CClient::STATE_EMPTY)
+			if(Server()->m_vClients[i].m_State == CServer::CClient::STATE_EMPTY)
 				continue;
 
 			if(Server()->IsRconAuthed(i) && NetMatch(pData, Server()->ClientAddr(i)))
@@ -116,9 +117,9 @@ int CServerBan::BanExt(T *pBanPool, const typename T::CDataType *pData, int Seco
 
 	// drop banned clients
 	typename T::CDataType Data = *pData;
-	for(int i = 0; i < MAX_CLIENTS; ++i)
+	for(int i = 0; i < Server()->MaxClients(); ++i)
 	{
-		if(Server()->m_aClients[i].m_State == CServer::CClient::STATE_EMPTY)
+		if(Server()->m_vClients[i].m_State == CServer::CClient::STATE_EMPTY)
 			continue;
 
 		if(NetMatch(&Data, Server()->ClientAddr(i)))
@@ -158,11 +159,11 @@ void CServerBan::ConBanExt(IConsole::IResult *pResult, void *pUser)
 	if(str_isallnum(pStr))
 	{
 		int ClientId = str_toint(pStr);
-		if(pResult->m_ClientId >= 0 && !pThis->Server()->ClientSupportsServerMaxClients(pResult->m_ClientId))
+		if(!pThis->Server()->CanUseClientIds(pResult->m_ClientId))
 		{
 			log_error("net_ban", "ban error (use a more recent DDNet client)");
 		}
-		else if(ClientId < 0 || ClientId >= MAX_CLIENTS || pThis->Server()->m_aClients[ClientId].m_State == CServer::CClient::STATE_EMPTY)
+		else if(ClientId < 0 || ClientId >= pThis->Server()->MaxClients() || pThis->Server()->m_vClients[ClientId].m_State == CServer::CClient::STATE_EMPTY)
 		{
 			log_error("net_ban", "ban error (invalid client id)");
 		}
@@ -234,19 +235,19 @@ void CRconClientLogger::Log(const CLogMessage *pMessage)
 void CServer::CClient::Reset()
 {
 	// reset input
-	for(auto &Input : m_aInputs)
-		Input.m_GameTick = -1;
+	std::fill(std::begin(m_aInputTicks), std::end(m_aInputTicks), -1);
 	m_CurrentInput = 0;
 	mem_zero(&m_LastPreInput, sizeof(m_LastPreInput));
 	mem_zero(&m_LatestInput, sizeof(m_LatestInput));
 
-	m_Snapshots.PurgeAll();
+	m_pSnapshots = std::make_shared<CSnapshotStorage>();
 	m_LastAckedSnapshot = -1;
 	m_LastInputTick = -1;
 	m_SnapRate = CClient::SNAPRATE_INIT;
 	m_Score = -1;
 	m_NextMapChunk = 0;
 	m_NumMapChunks = 0;
+	m_vMapRequests.clear();
 	m_PreInputsTick = -1;
 	m_NumPreInputs = 0;
 	m_Flags = 0;
@@ -257,11 +258,13 @@ void CServer::CClient::Reset()
 	std::fill(std::begin(m_aReverseIdMap), std::end(m_aReverseIdMap), -1);
 }
 
+CServer::CClient::CClient() = default;
+
+thread_local CSnapshotBuilder *CServer::ms_pSnapshotBuilder = nullptr;
+
 CServer::CServer()
 {
 	m_pConfig = &g_Config;
-	for(int i = 0; i < MAX_CLIENTS; i++)
-		m_aDemoRecorder[i] = CDemoRecorder(&m_SnapshotDelta, true);
 	m_aDemoRecorder[RECORDER_MANUAL] = CDemoRecorder(&m_SnapshotDelta, false);
 	m_aDemoRecorder[RECORDER_AUTO] = CDemoRecorder(&m_SnapshotDelta, false);
 
@@ -310,7 +313,7 @@ CServer::~CServer()
 
 	if(m_RunServer != UNINITIALIZED)
 	{
-		for(auto &Client : m_aClients)
+		for(auto &Client : m_vClients)
 		{
 			free(Client.m_pPersistentData);
 		}
@@ -354,6 +357,13 @@ IConsole::EAccessLevel CServer::ConsoleAccessLevel(int ClientId) const
 	dbg_assert_failed("Invalid AuthLevel: %d", AuthLevel);
 }
 
+static size_t NameSkeletonHash(const char *pName)
+{
+	int aSkeleton[MAX_NAME_SKELETON_LENGTH];
+	const int Length = str_utf8_to_skeleton(pName, aSkeleton, std::size(aSkeleton));
+	return std::hash<std::string_view>{}(std::string_view(reinterpret_cast<const char *>(aSkeleton), Length * sizeof(aSkeleton[0])));
+}
+
 bool CServer::IsClientNameAvailable(int ClientId, const char *pNameRequest)
 {
 	// check for empty names
@@ -366,28 +376,36 @@ bool CServer::IsClientNameAvailable(int ClientId, const char *pNameRequest)
 		return false;
 
 	// make sure that two clients don't have the same name
-	for(int i = 0; i < MAX_CLIENTS; i++)
-	{
-		if(i != ClientId && m_aClients[i].m_State >= CClient::STATE_READY)
-		{
-			if(str_utf8_comp_confusable(pNameRequest, m_aClients[i].m_aName) == 0)
-				return false;
-		}
-	}
+	const auto [First, Last] = m_ClientsByName.equal_range(NameSkeletonHash(pNameRequest));
+	return std::none_of(First, Last, [&](const auto &Entry) {
+		const CClient &Client = m_vClients[Entry.second];
+		return Entry.second != ClientId && Client.m_State >= CClient::STATE_READY && str_utf8_comp_confusable(pNameRequest, Client.m_aName) == 0;
+	});
+}
 
-	return true;
+void CServer::StoreClientName(int ClientId, const char *pName)
+{
+	CClient &Client = m_vClients[ClientId];
+	const auto [First, Last] = m_ClientsByName.equal_range(NameSkeletonHash(Client.m_aName));
+	const auto OldEntry = std::find_if(First, Last, [&](const auto &Entry) { return Entry.second == ClientId; });
+	if(OldEntry != Last)
+		m_ClientsByName.erase(OldEntry);
+
+	str_copy(Client.m_aName, pName);
+	if(Client.m_aName[0] != '\0')
+		m_ClientsByName.emplace(NameSkeletonHash(Client.m_aName), ClientId);
 }
 
 bool CServer::SetClientNameImpl(int ClientId, const char *pNameRequest, bool Set)
 {
-	dbg_assert(0 <= ClientId && ClientId < MAX_CLIENTS, "Invalid ClientId: %d", ClientId);
-	if(m_aClients[ClientId].m_State < CClient::STATE_READY)
+	dbg_assert(0 <= ClientId && ClientId < MaxClients(), "Invalid ClientId: %d", ClientId);
+	if(m_vClients[ClientId].m_State < CClient::STATE_READY)
 		return false;
 
 	const CNameBan *pBanned = m_NameBans.IsBanned(pNameRequest);
 	if(pBanned)
 	{
-		if(m_aClients[ClientId].m_State == CClient::STATE_READY && Set)
+		if(m_vClients[ClientId].m_State == CClient::STATE_READY && Set)
 		{
 			char aBuf[256];
 			if(pBanned->m_aReason[0])
@@ -416,19 +434,20 @@ bool CServer::SetClientNameImpl(int ClientId, const char *pNameRequest, bool Set
 		// auto rename
 		for(int i = 1;; i++)
 		{
-			str_format(aNameTry, sizeof(aNameTry), "(%d)%s", i, aTrimmedName);
+			const int Number = HasManyClients() && i > 8 ? secure_rand_below(100000) : i;
+			str_format(aNameTry, sizeof(aNameTry), "(%d)%s", Number, aTrimmedName);
 			if(IsClientNameAvailable(ClientId, aNameTry))
 				break;
 		}
 	}
 
-	bool Changed = str_comp(m_aClients[ClientId].m_aName, aNameTry) != 0;
+	bool Changed = str_comp(m_vClients[ClientId].m_aName, aNameTry) != 0;
 
 	if(Set && Changed)
 	{
 		// set the client name
-		str_copy(m_aClients[ClientId].m_aName, aNameTry);
-		GameServer()->TeehistorianRecordPlayerName(ClientId, m_aClients[ClientId].m_aName);
+		StoreClientName(ClientId, aNameTry);
+		GameServer()->TeehistorianRecordPlayerName(ClientId, m_vClients[ClientId].m_aName);
 		GameServer()->OnClientInfoChange(ClientId);
 	}
 
@@ -437,14 +456,14 @@ bool CServer::SetClientNameImpl(int ClientId, const char *pNameRequest, bool Set
 
 bool CServer::SetClientClanImpl(int ClientId, const char *pClanRequest, bool Set)
 {
-	dbg_assert(0 <= ClientId && ClientId < MAX_CLIENTS, "Invalid ClientId: %d", ClientId);
-	if(m_aClients[ClientId].m_State < CClient::STATE_READY)
+	dbg_assert(0 <= ClientId && ClientId < MaxClients(), "Invalid ClientId: %d", ClientId);
+	if(m_vClients[ClientId].m_State < CClient::STATE_READY)
 		return false;
 
 	const CNameBan *pBanned = m_NameBans.IsBanned(pClanRequest);
 	if(pBanned)
 	{
-		if(m_aClients[ClientId].m_State == CClient::STATE_READY && Set)
+		if(m_vClients[ClientId].m_State == CClient::STATE_READY && Set)
 		{
 			char aBuf[256];
 			if(pBanned->m_aReason[0])
@@ -465,12 +484,12 @@ bool CServer::SetClientClanImpl(int ClientId, const char *pClanRequest, bool Set
 	str_copy(aTrimmedClan, str_utf8_skip_whitespaces(pClanRequest));
 	str_utf8_trim_right(aTrimmedClan);
 
-	bool Changed = str_comp(m_aClients[ClientId].m_aClan, aTrimmedClan) != 0;
+	bool Changed = str_comp(m_vClients[ClientId].m_aClan, aTrimmedClan) != 0;
 
 	if(Set && Changed)
 	{
 		// set the client clan
-		str_copy(m_aClients[ClientId].m_aClan, aTrimmedClan);
+		str_copy(m_vClients[ClientId].m_aClan, aTrimmedClan);
 		GameServer()->OnClientInfoChange(ClientId);
 	}
 
@@ -499,38 +518,38 @@ void CServer::SetClientClan(int ClientId, const char *pClan)
 
 void CServer::SetClientCountry(int ClientId, int Country)
 {
-	if(ClientId < 0 || ClientId >= MAX_CLIENTS || m_aClients[ClientId].m_State < CClient::STATE_READY)
+	if(ClientId < 0 || ClientId >= MaxClients() || m_vClients[ClientId].m_State < CClient::STATE_READY)
 		return;
 
-	if(m_aClients[ClientId].m_Country == Country)
+	if(m_vClients[ClientId].m_Country == Country)
 		return;
 
-	m_aClients[ClientId].m_Country = Country;
+	m_vClients[ClientId].m_Country = Country;
 	GameServer()->OnClientInfoChange(ClientId);
 }
 
 void CServer::SetClientScore(int ClientId, std::optional<int> Score)
 {
-	if(ClientId < 0 || ClientId >= MAX_CLIENTS || m_aClients[ClientId].m_State < CClient::STATE_READY)
+	if(ClientId < 0 || ClientId >= MaxClients() || m_vClients[ClientId].m_State < CClient::STATE_READY)
 		return;
 
-	if(m_aClients[ClientId].m_Score != Score)
+	if(m_vClients[ClientId].m_Score != Score)
 		ExpireServerInfo();
 
-	m_aClients[ClientId].m_Score = Score;
+	m_vClients[ClientId].m_Score = Score;
 }
 
 void CServer::SetClientFlags(int ClientId, int Flags)
 {
-	if(ClientId < 0 || ClientId >= MAX_CLIENTS || m_aClients[ClientId].m_State < CClient::STATE_READY)
+	if(ClientId < 0 || ClientId >= MaxClients() || m_vClients[ClientId].m_State < CClient::STATE_READY)
 		return;
 
-	m_aClients[ClientId].m_Flags = Flags;
+	m_vClients[ClientId].m_Flags = Flags;
 }
 
 void CServer::Kick(int ClientId, const char *pReason)
 {
-	if(ClientId < 0 || ClientId >= MAX_CLIENTS || m_aClients[ClientId].m_State == CClient::STATE_EMPTY)
+	if(ClientId < 0 || ClientId >= MaxClients() || m_vClients[ClientId].m_State == CClient::STATE_EMPTY)
 	{
 		Console()->Print(IConsole::OUTPUT_LEVEL_STANDARD, "server", "invalid client id to kick");
 		return;
@@ -556,8 +575,8 @@ void CServer::Ban(int ClientId, int Seconds, const char *pReason, bool VerbatimR
 
 void CServer::ReconnectClient(int ClientId)
 {
-	dbg_assert(0 <= ClientId && ClientId < MAX_CLIENTS, "Invalid ClientId: %d", ClientId);
-	dbg_assert(m_aClients[ClientId].m_State != CClient::STATE_EMPTY, "Client slot empty: %d", ClientId);
+	dbg_assert(0 <= ClientId && ClientId < MaxClients(), "Invalid ClientId: %d", ClientId);
+	dbg_assert(m_vClients[ClientId].m_State != CClient::STATE_EMPTY, "Client slot empty: %d", ClientId);
 
 	if(GetClientVersion(ClientId) < VERSION_DDNET_RECONNECT)
 	{
@@ -569,19 +588,19 @@ void CServer::ReconnectClient(int ClientId)
 	CMsgPacker Msg(NETMSG_RECONNECT, true);
 	SendMsg(&Msg, MSGFLAG_VITAL | MSGFLAG_FLUSH, ClientId);
 
-	if(m_aClients[ClientId].m_State >= CClient::STATE_READY)
+	if(m_vClients[ClientId].m_State >= CClient::STATE_READY)
 	{
 		GameServer()->OnClientDrop(ClientId, "reconnect");
 	}
 
-	m_aClients[ClientId].m_RedirectDropTime = time_get() + time_freq() * 10;
-	m_aClients[ClientId].m_State = CClient::STATE_REDIRECTED;
+	m_vClients[ClientId].m_RedirectDropTime = time_get() + time_freq() * 10;
+	m_vClients[ClientId].m_State = CClient::STATE_REDIRECTED;
 }
 
 void CServer::RedirectClient(int ClientId, int Port)
 {
-	dbg_assert(0 <= ClientId && ClientId < MAX_CLIENTS, "Invalid ClientId: %d", ClientId);
-	dbg_assert(m_aClients[ClientId].m_State != CClient::STATE_EMPTY, "Client slot empty: %d", ClientId);
+	dbg_assert(0 <= ClientId && ClientId < MaxClients(), "Invalid ClientId: %d", ClientId);
+	dbg_assert(m_vClients[ClientId].m_State != CClient::STATE_EMPTY, "Client slot empty: %d", ClientId);
 
 	bool SupportsRedirect = GetClientVersion(ClientId) >= VERSION_DDNET_REDIRECT;
 
@@ -600,13 +619,13 @@ void CServer::RedirectClient(int ClientId, int Port)
 	Msg.AddInt(Port);
 	SendMsg(&Msg, MSGFLAG_VITAL | MSGFLAG_FLUSH, ClientId);
 
-	if(m_aClients[ClientId].m_State >= CClient::STATE_READY)
+	if(m_vClients[ClientId].m_State >= CClient::STATE_READY)
 	{
 		GameServer()->OnClientDrop(ClientId, "redirect");
 	}
 
-	m_aClients[ClientId].m_RedirectDropTime = time_get() + time_freq() * 10;
-	m_aClients[ClientId].m_State = CClient::STATE_REDIRECTED;
+	m_vClients[ClientId].m_RedirectDropTime = time_get() + time_freq() * 10;
+	m_vClients[ClientId].m_State = CClient::STATE_REDIRECTED;
 }
 
 int64_t CServer::TickStartTime(int Tick)
@@ -614,15 +633,20 @@ int64_t CServer::TickStartTime(int Tick)
 	return m_GameStartTime + (time_freq() * Tick) / TickSpeed();
 }
 
-int CServer::Init()
+void CServer::InitClients(int MaxClients)
 {
-	for(auto &Client : m_aClients)
+	m_vSnapshotQueued.assign(MaxClients, false);
+	m_vParallelInputs.assign(MaxClients, false);
+	m_vSnapshotSizes = std::vector<std::atomic<int>>(MaxClients);
+	m_MaxSnapshots = MaxClients;
+	m_vClients = std::vector<CClient>(MaxClients);
+	for(auto &Client : m_vClients)
 	{
 		Client.m_State = CClient::STATE_EMPTY;
 		Client.m_aName[0] = 0;
 		Client.m_aClan[0] = 0;
 		Client.m_Country = CountryCode::DEFAULT;
-		Client.m_Snapshots.Init();
+		Client.m_pSnapshots = std::make_shared<CSnapshotStorage>();
 		Client.m_Traffic = 0;
 		Client.m_TrafficSince = 0;
 		Client.m_ShowIps = false;
@@ -632,14 +656,19 @@ int CServer::Init()
 		Client.m_Sixup = false;
 		Client.m_RedirectDropTime = 0;
 		Client.m_IngameBeforeRejoin = false;
+		Client.m_PrevState = CClient::STATE_EMPTY;
 	}
+}
+
+int CServer::Init()
+{
+	InitClients(MAX_CLIENTS);
 
 	m_CurrentGameTick = MIN_TICK;
 
 	m_StartTime = time_get();
 
 	m_AnnouncementLastLine = -1;
-	std::fill(std::begin(m_aPrevStates), std::end(m_aPrevStates), 0);
 
 	return 0;
 }
@@ -693,9 +722,9 @@ int CServer::GetAuthedState(int ClientId) const
 		return AUTHED_ADMIN;
 	if(ClientId == IConsole::CLIENT_ID_NO_GAME)
 		return AUTHED_ADMIN;
-	dbg_assert(ClientId >= 0 && ClientId < MAX_CLIENTS, "Invalid ClientId: %d", ClientId);
-	dbg_assert(m_aClients[ClientId].m_State != CServer::CClient::STATE_EMPTY, "Client slot %d is empty", ClientId);
-	return m_AuthManager.KeyLevel(m_aClients[ClientId].m_AuthKey);
+	dbg_assert(ClientId >= 0 && ClientId < MaxClients(), "Invalid ClientId: %d", ClientId);
+	dbg_assert(m_vClients[ClientId].m_State != CServer::CClient::STATE_EMPTY, "Client slot %d is empty", ClientId);
+	return m_AuthManager.KeyLevel(m_vClients[ClientId].m_AuthKey);
 }
 
 bool CServer::IsRconAuthed(int ClientId) const
@@ -710,34 +739,34 @@ bool CServer::IsRconAuthedAdmin(int ClientId) const
 
 const char *CServer::GetAuthName(int ClientId) const
 {
-	dbg_assert(ClientId >= 0 && ClientId < MAX_CLIENTS, "Invalid ClientId: %d", ClientId);
-	dbg_assert(m_aClients[ClientId].m_State != CServer::CClient::STATE_EMPTY, "Client slot %d is empty", ClientId);
-	int Key = m_aClients[ClientId].m_AuthKey;
+	dbg_assert(ClientId >= 0 && ClientId < MaxClients(), "Invalid ClientId: %d", ClientId);
+	dbg_assert(m_vClients[ClientId].m_State != CServer::CClient::STATE_EMPTY, "Client slot %d is empty", ClientId);
+	int Key = m_vClients[ClientId].m_AuthKey;
 	dbg_assert(Key != -1, "Client not authed");
 	return m_AuthManager.KeyIdent(Key);
 }
 
 bool CServer::HasAuthHidden(int ClientId) const
 {
-	dbg_assert(ClientId >= 0 && ClientId < MAX_CLIENTS, "Invalid ClientId: %d", ClientId);
-	return m_aClients[ClientId].m_AuthHidden;
+	dbg_assert(ClientId >= 0 && ClientId < MaxClients(), "Invalid ClientId: %d", ClientId);
+	return m_vClients[ClientId].m_AuthHidden;
 }
 
 bool CServer::GetClientInfo(int ClientId, CClientInfo *pInfo) const
 {
-	dbg_assert(ClientId >= 0 && ClientId < MAX_CLIENTS, "Invalid ClientId: %d", ClientId);
+	dbg_assert(ClientId >= 0 && ClientId < MaxClients(), "Invalid ClientId: %d", ClientId);
 	dbg_assert(pInfo != nullptr, "pInfo cannot be null");
 
-	if(m_aClients[ClientId].IsKnownToGame())
+	if(m_vClients[ClientId].IsKnownToGame())
 	{
-		pInfo->m_pName = m_aClients[ClientId].m_aName;
-		pInfo->m_Latency = m_aClients[ClientId].m_Latency;
-		pInfo->m_GotDDNetVersion = m_aClients[ClientId].m_DDNetVersionSettled;
-		pInfo->m_DDNetVersion = m_aClients[ClientId].m_DDNetVersion >= 0 ? m_aClients[ClientId].m_DDNetVersion : VERSION_VANILLA;
-		if(m_aClients[ClientId].m_GotDDNetVersionPacket)
+		pInfo->m_pName = m_vClients[ClientId].m_aName;
+		pInfo->m_Latency = m_vClients[ClientId].m_Latency;
+		pInfo->m_GotDDNetVersion = m_vClients[ClientId].m_DDNetVersionSettled;
+		pInfo->m_DDNetVersion = m_vClients[ClientId].m_DDNetVersion >= 0 ? m_vClients[ClientId].m_DDNetVersion : VERSION_VANILLA;
+		if(m_vClients[ClientId].m_GotDDNetVersionPacket)
 		{
-			pInfo->m_pConnectionId = &m_aClients[ClientId].m_ConnectionId;
-			pInfo->m_pDDNetVersionStr = m_aClients[ClientId].m_aDDNetVersionStr;
+			pInfo->m_pConnectionId = &m_vClients[ClientId].m_ConnectionId;
+			pInfo->m_pDDNetVersionStr = m_vClients[ClientId].m_aDDNetVersionStr;
 		}
 		else
 		{
@@ -751,75 +780,84 @@ bool CServer::GetClientInfo(int ClientId, CClientInfo *pInfo) const
 
 void CServer::SetClientDDNetVersion(int ClientId, int DDNetVersion)
 {
-	dbg_assert(ClientId >= 0 && ClientId < MAX_CLIENTS, "Invalid ClientId: %d", ClientId);
+	dbg_assert(ClientId >= 0 && ClientId < MaxClients(), "Invalid ClientId: %d", ClientId);
 
-	if(m_aClients[ClientId].IsKnownToGame())
+	if(m_vClients[ClientId].IsKnownToGame())
 	{
-		m_aClients[ClientId].m_DDNetVersion = DDNetVersion;
-		m_aClients[ClientId].m_DDNetVersionSettled = true;
+		m_vClients[ClientId].m_DDNetVersion = DDNetVersion;
+		m_vClients[ClientId].m_DDNetVersionSettled = true;
 	}
 }
 
 const NETADDR *CServer::ClientAddr(int ClientId) const
 {
-	dbg_assert(ClientId >= 0 && ClientId < MAX_CLIENTS, "Invalid ClientId: %d", ClientId);
-	dbg_assert(m_aClients[ClientId].m_State != CServer::CClient::STATE_EMPTY, "Client slot %d is empty", ClientId);
-	if(m_aClients[ClientId].m_DebugDummy)
+	dbg_assert(ClientId >= 0 && ClientId < MaxClients(), "Invalid ClientId: %d", ClientId);
+	dbg_assert(m_vClients[ClientId].m_State != CServer::CClient::STATE_EMPTY, "Client slot %d is empty", ClientId);
+	if(m_vClients[ClientId].m_DebugDummy)
 	{
-		return &m_aClients[ClientId].m_DebugDummyAddr;
+		return &m_vClients[ClientId].m_DebugDummyAddr;
 	}
 	return m_NetServer.ClientAddr(ClientId);
 }
 
+std::vector<int> CServer::ClientsWithSameAddr(int ClientId) const
+{
+	if(m_vClients[ClientId].m_DebugDummy)
+		return {ClientId};
+	std::vector<int> vClientIds = m_NetServer.ClientsWithAddr(*ClientAddr(ClientId));
+	std::sort(vClientIds.begin(), vClientIds.end());
+	return vClientIds;
+}
+
 const std::array<char, NETADDR_MAXSTRSIZE> &CServer::ClientAddrStringImpl(int ClientId, bool IncludePort) const
 {
-	dbg_assert(ClientId >= 0 && ClientId < MAX_CLIENTS, "Invalid ClientId: %d", ClientId);
-	dbg_assert(m_aClients[ClientId].m_State != CServer::CClient::STATE_EMPTY, "Client slot %d is empty", ClientId);
-	if(m_aClients[ClientId].m_DebugDummy)
+	dbg_assert(ClientId >= 0 && ClientId < MaxClients(), "Invalid ClientId: %d", ClientId);
+	dbg_assert(m_vClients[ClientId].m_State != CServer::CClient::STATE_EMPTY, "Client slot %d is empty", ClientId);
+	if(m_vClients[ClientId].m_DebugDummy)
 	{
-		return IncludePort ? m_aClients[ClientId].m_aDebugDummyAddrString : m_aClients[ClientId].m_aDebugDummyAddrStringNoPort;
+		return IncludePort ? m_vClients[ClientId].m_aDebugDummyAddrString : m_vClients[ClientId].m_aDebugDummyAddrStringNoPort;
 	}
 	return m_NetServer.ClientAddrString(ClientId, IncludePort);
 }
 
 const char *CServer::ClientName(int ClientId) const
 {
-	if(ClientId < 0 || ClientId >= MAX_CLIENTS || m_aClients[ClientId].m_State == CServer::CClient::STATE_EMPTY)
+	if(ClientId < 0 || ClientId >= MaxClients() || m_vClients[ClientId].m_State == CServer::CClient::STATE_EMPTY)
 		return "(invalid)";
-	if(m_aClients[ClientId].IsKnownToGame() || m_aClients[ClientId].m_State == CServer::CClient::STATE_REDIRECTED)
-		return m_aClients[ClientId].m_aName;
+	if(m_vClients[ClientId].IsKnownToGame() || m_vClients[ClientId].m_State == CServer::CClient::STATE_REDIRECTED)
+		return m_vClients[ClientId].m_aName;
 	else
 		return "(connecting)";
 }
 
 const char *CServer::ClientClan(int ClientId) const
 {
-	if(ClientId < 0 || ClientId >= MAX_CLIENTS || m_aClients[ClientId].m_State == CServer::CClient::STATE_EMPTY)
+	if(ClientId < 0 || ClientId >= MaxClients() || m_vClients[ClientId].m_State == CServer::CClient::STATE_EMPTY)
 		return "";
-	if(m_aClients[ClientId].IsKnownToGame())
-		return m_aClients[ClientId].m_aClan;
+	if(m_vClients[ClientId].IsKnownToGame())
+		return m_vClients[ClientId].m_aClan;
 	else
 		return "";
 }
 
 int CServer::ClientCountry(int ClientId) const
 {
-	if(ClientId < 0 || ClientId >= MAX_CLIENTS || m_aClients[ClientId].m_State == CServer::CClient::STATE_EMPTY)
+	if(ClientId < 0 || ClientId >= MaxClients() || m_vClients[ClientId].m_State == CServer::CClient::STATE_EMPTY)
 		return -1;
-	if(m_aClients[ClientId].IsKnownToGame())
-		return m_aClients[ClientId].m_Country;
+	if(m_vClients[ClientId].IsKnownToGame())
+		return m_vClients[ClientId].m_Country;
 	else
 		return -1;
 }
 
 bool CServer::ClientSlotEmpty(int ClientId) const
 {
-	return ClientId >= 0 && ClientId < MAX_CLIENTS && m_aClients[ClientId].m_State == CServer::CClient::STATE_EMPTY;
+	return ClientId >= 0 && ClientId < MaxClients() && m_vClients[ClientId].m_State == CServer::CClient::STATE_EMPTY;
 }
 
 bool CServer::ClientIngame(int ClientId) const
 {
-	return ClientId >= 0 && ClientId < MAX_CLIENTS && m_aClients[ClientId].IsKnownToGame();
+	return ClientId >= 0 && ClientId < MaxClients() && m_vClients[ClientId].IsKnownToGame();
 }
 
 int CServer::Port() const
@@ -829,13 +867,13 @@ int CServer::Port() const
 
 int CServer::MaxClients() const
 {
-	return m_RunServer == UNINITIALIZED ? 0 : m_NetServer.MaxClients();
+	return m_RunServer == UNINITIALIZED ? 0 : m_vClients.size();
 }
 
 int CServer::ClientCount() const
 {
 	int ClientCount = 0;
-	for(const auto &Client : m_aClients)
+	for(const auto &Client : m_vClients)
 	{
 		if(Client.m_State != CClient::STATE_EMPTY)
 		{
@@ -846,33 +884,20 @@ int CServer::ClientCount() const
 	return ClientCount;
 }
 
-int CServer::DistinctClientCount() const
+bool CServer::HasDistinctClients() const
 {
-	const NETADDR *apAddresses[MAX_CLIENTS];
-	for(int i = 0; i < MAX_CLIENTS; i++)
+	const NETADDR *pFirstAddr = nullptr;
+	for(int i = 0; i < MaxClients(); i++)
 	{
 		// connecting clients with spoofed ips can clog slots without being ingame
-		apAddresses[i] = ClientIngame(i) ? ClientAddr(i) : nullptr;
-	}
-
-	int ClientCount = 0;
-	for(int i = 0; i < MAX_CLIENTS; i++)
-	{
-		if(apAddresses[i] == nullptr)
-		{
+		if(!ClientIngame(i))
 			continue;
-		}
-		ClientCount++;
-		for(int j = 0; j < i; j++)
-		{
-			if(apAddresses[j] != nullptr && !net_addr_comp_noport(apAddresses[i], apAddresses[j]))
-			{
-				ClientCount--;
-				break;
-			}
-		}
+		if(pFirstAddr == nullptr)
+			pFirstAddr = ClientAddr(i);
+		else if(net_addr_comp_noport(pFirstAddr, ClientAddr(i)) != 0)
+			return true;
 	}
-	return ClientCount;
+	return false;
 }
 
 int CServer::GetClientVersion(int ClientId) const
@@ -961,15 +986,21 @@ int CServer::SendMsg(CMsgPacker *pMsg, int Flags, int ClientId)
 			for(auto &Recorder : m_aDemoRecorder)
 				if(Recorder.IsRecording())
 					Recorder.RecordMessage(Pack6.Data(), Pack6.Size());
+			if(!HasManyClients())
+			{
+				for(auto &Client : m_vClients)
+					if(Client.IsRecording())
+						Client.m_pDemoRecorder->RecordMessage(Pack6.Data(), Pack6.Size());
+			}
 		}
 
 		if(!(Flags & MSGFLAG_NOSEND))
 		{
-			for(int i = 0; i < MAX_CLIENTS; i++)
+			for(int i = 0; i < MaxClients(); i++)
 			{
-				if(m_aClients[i].m_State == CClient::STATE_INGAME)
+				if(m_vClients[i].m_State == CClient::STATE_INGAME)
 				{
-					CPacker *pPack = m_aClients[i].m_Sixup ? &Pack7 : &Pack6;
+					CPacker *pPack = m_vClients[i].m_Sixup ? &Pack7 : &Pack6;
 					Packet.m_pData = pPack->Data();
 					Packet.m_DataSize = pPack->Size();
 					Packet.m_ClientId = i;
@@ -985,7 +1016,7 @@ int CServer::SendMsg(CMsgPacker *pMsg, int Flags, int ClientId)
 	else
 	{
 		CPacker Pack;
-		if(!RepackMsg(pMsg, Pack, m_aClients[ClientId].m_Sixup))
+		if(!RepackMsg(pMsg, Pack, m_vClients[ClientId].m_Sixup))
 			return -1;
 
 		Packet.m_ClientId = ClientId;
@@ -1000,12 +1031,14 @@ int CServer::SendMsg(CMsgPacker *pMsg, int Flags, int ClientId)
 		// write message to demo recorders
 		if(!(Flags & MSGFLAG_NORECORD))
 		{
-			if(m_aDemoRecorder[ClientId].IsRecording())
-				m_aDemoRecorder[ClientId].RecordMessage(Pack.Data(), Pack.Size());
-			if(m_aDemoRecorder[RECORDER_MANUAL].IsRecording())
-				m_aDemoRecorder[RECORDER_MANUAL].RecordMessage(Pack.Data(), Pack.Size());
-			if(m_aDemoRecorder[RECORDER_AUTO].IsRecording())
-				m_aDemoRecorder[RECORDER_AUTO].RecordMessage(Pack.Data(), Pack.Size());
+			if(m_vClients[ClientId].IsRecording())
+				m_vClients[ClientId].m_pDemoRecorder->RecordMessage(Pack.Data(), Pack.Size());
+			if(!HasManyClients())
+			{
+				for(auto &Recorder : m_aDemoRecorder)
+					if(Recorder.IsRecording())
+						Recorder.RecordMessage(Pack.Data(), Pack.Size());
+			}
 		}
 
 		if(!(Flags & MSGFLAG_NOSEND))
@@ -1034,19 +1067,218 @@ void CServer::SendMsgRaw(int ClientId, const void *pData, int Size, int Flags)
 	m_NetServer.Send(&Packet);
 }
 
+void CServer::CreateSnapshot(int ClientId, bool IsGlobalSnap, CSnapshotThread &Thread, CUnsentSnapshot *pUnsent)
+{
+	CClient &Client = m_vClients[ClientId];
+	ms_pSnapshotBuilder = &Thread.m_Builder;
+	Thread.m_Builder.Init(Client.m_Sixup);
+
+	const bool SeparatePlayers = GameServer()->SnapPlayers(ClientId, Client.IsRecording(), &Thread.m_Players);
+	if(SeparatePlayers)
+		Thread.m_Builder.Reserve(Thread.m_Players.NumItems(), Thread.m_Players.ItemsSize());
+
+	// only snap events on global ticks
+	GameServer()->OnSnap(ClientId, IsGlobalSnap, Client.IsRecording());
+
+	// finish snapshot
+	CSnapshotBuffer &Data = Thread.m_Data;
+	const int SnapshotSize = Thread.m_Builder.Finish(&Data);
+
+	if(Client.IsRecording())
+	{
+		// write snapshot
+		Client.m_pDemoRecorder->RecordSnapshot(Tick(), Data.AsSnapshot(), SnapshotSize);
+	}
+
+	// Remove old snapshots. Only the last acked snapshot
+	// is still needed as delta base, keep at most 3
+	// seconds worth for clients that aren't acking.
+	//
+	// This also works for the sentinel value -1 of
+	// `m_LastAckedSnapshot` (before the first ack):
+	// the max then falls back to the 3 second cap.
+	const int MaxTicks = SeparatePlayers ? CSnapPlayers::MAX_TICKS : TickSpeed() * 3;
+	Client.m_pSnapshots->PurgeUntil(std::max(m_CurrentGameTick - MaxTicks, Client.m_LastAckedSnapshot));
+
+	// save the snapshot
+	Client.m_pSnapshots->Add(m_CurrentGameTick, HasManyClients() ? time_get_impl() : time_get(), SnapshotSize, Data.AsSnapshot(), SeparatePlayers ? Thread.m_Players.Size() : 0, &Thread.m_Players);
+	const CSnapshotStorage::CHolder *pHolder = Client.m_pSnapshots->m_pLast;
+
+	pUnsent->m_ClientId = ClientId;
+	pUnsent->m_Tick = m_CurrentGameTick;
+	pUnsent->m_Sixup = Client.m_Sixup;
+	pUnsent->m_pSnapshots = Client.m_pSnapshots;
+	pUnsent->m_pSnapshot = pHolder->m_pSnap;
+	pUnsent->m_pPlayers = (CSnapPlayers *)pHolder->m_pAltSnap;
+	pUnsent->m_pLastPlayers = pHolder->m_pPrev ? (const CSnapPlayers *)pHolder->m_pPrev->m_pAltSnap : nullptr;
+
+	// find snapshot that we can perform delta against
+	pUnsent->m_DeltaTick = -1;
+	pUnsent->m_pDeltashot = CSnapshot::EmptySnapshot();
+	pUnsent->m_pDeltaPlayers = nullptr;
+	{
+		int DeltashotSize = -1;
+		const CSnapshot *pDeltashot;
+		const CSnapshot *pDeltaPlayers;
+		if(Client.m_LastAckedSnapshot >= MIN_TICK)
+		{
+			DeltashotSize = Client.m_pSnapshots->Get(Client.m_LastAckedSnapshot, nullptr, &pDeltashot, &pDeltaPlayers);
+		}
+		if(DeltashotSize >= 0 && (pDeltaPlayers != nullptr) == SeparatePlayers)
+		{
+			pUnsent->m_DeltaTick = Client.m_LastAckedSnapshot;
+			pUnsent->m_pDeltashot = pDeltashot;
+			pUnsent->m_pDeltaPlayers = (const CSnapPlayers *)pDeltaPlayers;
+		}
+		else
+		{
+			// no acked package found, force client to recover rate
+			if(Client.m_SnapRate == CClient::SNAPRATE_FULL)
+				Client.m_SnapRate = CClient::SNAPRATE_RECOVER;
+		}
+	}
+}
+
+void CServer::UpdateUploadLimits()
+{
+	constexpr int Interval = 10;
+	if(Tick() / Interval == m_LastSnapshotTick / Interval)
+		return;
+
+	constexpr int PacketOverhead = 66;
+	NETSTATS Stats;
+	net_stats(&Stats);
+	const uint64_t UploadBytes = Stats.sent_bytes + Stats.sent_packets * PacketOverhead;
+	const float MaxUploadBytes = Config()->m_SvMaxUpload * 1e6f / 8.0f;
+	const float Load = (UploadBytes - m_LastUploadBytes) / (MaxUploadBytes * Interval / TickSpeed());
+	m_LastUploadBytes = UploadBytes;
+
+	int NumClients = 0;
+	int NumConnecting = 0;
+	for(const auto &Client : m_vClients)
+	{
+		if(Client.m_State != CClient::STATE_EMPTY)
+			NumClients++;
+		if(Client.m_State == CClient::STATE_CONNECTING)
+			NumConnecting++;
+	}
+	NumClients = std::max(NumClients, 1);
+
+	const int SnapshotsPerSecond = Config()->m_SvHighBandwidth ? TickSpeed() : TickSpeed() / 2;
+	const float Share = MaxUploadBytes / (SnapshotsPerSecond * NumClients) - PacketOverhead;
+	m_SnapshotSizeFactor = std::clamp(m_SnapshotSizeFactor / std::clamp(Load, 0.9f, 2.0f), 0.5f, 8.0f);
+	m_SnapshotSizeLimit = std::max(Share, 100.0f) * m_SnapshotSizeFactor;
+
+	const float MapShare = std::clamp(NumConnecting / (float)NumClients, 0.25f, 1.0f);
+	m_MaxMapChunks = std::max((int)(MaxUploadBytes * MapShare / (TickSpeed() * NET_MAX_CHUNK_SIZE)), 1);
+}
+
+void CServer::DoSnapshotQueue()
+{
+	const int NumLate = m_WorkerThreads.FinishBackground();
+	UpdateUploadLimits();
+	m_NumMapChunksLeft = m_MaxMapChunks;
+
+	GameServer()->OnPreSnap();
+
+	for(int ClientId = 0; ClientId < MaxClients(); ClientId++)
+	{
+		const CClient &Client = m_vClients[ClientId];
+		if(Client.m_State != CClient::STATE_INGAME || m_vSnapshotQueued[ClientId])
+			continue;
+
+		int Interval = Config()->m_SvHighBandwidth ? 1 : 2;
+		if(Client.m_SnapRate == CClient::SNAPRATE_RECOVER)
+			Interval = TickSpeed();
+		else if(Client.m_SnapRate == CClient::SNAPRATE_INIT)
+			Interval = 10;
+		if((Tick() + ClientId) / Interval == (m_LastSnapshotTick + ClientId) / Interval)
+			continue;
+
+		m_vSnapshotQueue.push_back(ClientId);
+		m_vSnapshotQueued[ClientId] = true;
+	}
+	const int NumTicks = std::clamp(Tick() - m_LastSnapshotTick, 1, 12);
+	m_LastSnapshotTick = Tick();
+
+	const int MinSnapshots = m_vSnapshotQueue.size() * NumTicks / 12 + 1;
+	m_MaxSnapshots = NumLate > 0 ? (int)m_vUnsentSnapshots.size() - NumLate : m_MaxSnapshots + m_MaxSnapshots / 10 + 1;
+	m_MaxSnapshots = std::clamp(m_MaxSnapshots, MinSnapshots, MaxClients() + 1);
+	const int NumClients = std::min<int>(m_vSnapshotQueue.size(), m_MaxSnapshots);
+
+	const int64_t Now = time_get_impl();
+	const int64_t Deadline = std::max(TickStartTime(Tick() + 1) - time_freq() * 3 / 1000, Now + (Now - time_get()) / 8);
+	m_vUnsentSnapshots.resize(NumClients);
+	const auto &&Create = [&](int Index, int Thread) {
+		const int ClientId = m_vSnapshotQueue[Index];
+		CUnsentSnapshot &Unsent = m_vUnsentSnapshots[Index];
+		Unsent.m_ClientId = -1;
+		if(Index >= MinSnapshots && time_get_impl() >= Deadline)
+			return;
+		m_vSnapshotQueued[ClientId] = false;
+		if(m_vClients[ClientId].m_State != CClient::STATE_INGAME)
+			return;
+
+		const bool UseSender = !Antibot()->IsClientSupported(ClientId);
+		if(UseSender && !m_NetServer.PrepareSender(ClientId, &Unsent.m_Sender))
+			return;
+
+		CSnapshotThread &SnapshotThread = *m_vpSnapshotThreads[Thread];
+		CreateSnapshot(ClientId, true, SnapshotThread, &Unsent);
+		if(!UseSender || m_vpSnapshotThreads.size() == 1)
+		{
+			SendSnapshot(Unsent, SnapshotThread, UseSender ? &Unsent.m_Sender : nullptr);
+			Unsent.m_ClientId = -1;
+		}
+	};
+	const auto &&IsForMainThread = [&](int Index) { return Antibot()->IsClientSupported(m_vSnapshotQueue[Index]); };
+	for(int i = 0; i < NumClients; i++)
+	{
+		if(IsForMainThread(i))
+			Create(i, 0);
+	}
+	m_WorkerThreads.Run(NumClients, 8, [&](int First, int Last, int Thread) {
+		for(int i = First; i < Last; i++)
+		{
+			if(!IsForMainThread(i))
+				Create(i, Thread);
+		}
+	});
+	std::erase_if(m_vSnapshotQueue, [&](int ClientId) { return !m_vSnapshotQueued[ClientId]; });
+
+	GameServer()->OnPostGlobalSnap();
+
+	m_WorkerThreads.StartBackground(m_vUnsentSnapshots.size(), 4, [this](int First, int Last, int Thread) {
+		for(int i = First; i < Last; i++)
+		{
+			CUnsentSnapshot &Unsent = m_vUnsentSnapshots[i];
+			if(Unsent.m_ClientId != -1)
+				SendSnapshot(Unsent, *m_vpSnapshotThreads[Thread], &Unsent.m_Sender);
+		}
+	});
+}
+
 void CServer::DoSnapshot()
 {
 	bool IsGlobalSnap = Config()->m_SvHighBandwidth || (m_CurrentGameTick % 2) == 0;
 
+	while(m_vpSnapshotThreads.size() < (size_t)m_WorkerThreads.NumThreads())
+	{
+		m_vpSnapshotThreads.push_back(std::make_unique<CSnapshotThread>());
+		if(HasManyClients())
+			m_vpSnapshotThreads.back()->m_Builder.AddExtendedItemTypes(NETOBJTYPE_MYOWNOBJECT, OFFSET_NETMSGTYPE_UUID - 1);
+	}
+
 	if(m_aDemoRecorder[RECORDER_MANUAL].IsRecording() || m_aDemoRecorder[RECORDER_AUTO].IsRecording())
 	{
 		// create snapshot for demo recording
-		CSnapshotBuffer Data;
+		CSnapshotBuffer &Data = m_vpSnapshotThreads[0]->m_Data;
 
 		// build snap and possibly add some messages
-		m_SnapshotBuilder.Init();
+		ms_pSnapshotBuilder = &m_vpSnapshotThreads[0]->m_Builder;
+		ms_pSnapshotBuilder->Init();
 		GameServer()->OnSnap(-1, IsGlobalSnap, true);
-		int SnapshotSize = m_SnapshotBuilder.Finish(&Data);
+		int SnapshotSize = ms_pSnapshotBuilder->Finish(&Data);
 
 		// write snapshot
 		if(m_aDemoRecorder[RECORDER_MANUAL].IsRecording())
@@ -1055,137 +1287,34 @@ void CServer::DoSnapshot()
 			m_aDemoRecorder[RECORDER_AUTO].RecordSnapshot(Tick(), Data.AsSnapshot(), SnapshotSize);
 	}
 
+	if(HasManyClients())
+	{
+		DoSnapshotQueue();
+		return;
+	}
+
 	// create snapshots for all clients
 	for(int i = 0; i < MaxClients(); i++)
 	{
 		// client must be ingame to receive snapshots
-		if(m_aClients[i].m_State != CClient::STATE_INGAME)
+		if(m_vClients[i].m_State != CClient::STATE_INGAME)
 			continue;
 
 		// this client is trying to recover, don't spam snapshots
-		if(m_aClients[i].m_SnapRate == CClient::SNAPRATE_RECOVER && (Tick() % TickSpeed()) != 0)
+		if(m_vClients[i].m_SnapRate == CClient::SNAPRATE_RECOVER && (Tick() % TickSpeed()) != 0)
 			continue;
 
 		// this client is trying to recover, don't spam snapshots
-		if(m_aClients[i].m_SnapRate == CClient::SNAPRATE_INIT && (Tick() % 10) != 0)
+		if(m_vClients[i].m_SnapRate == CClient::SNAPRATE_INIT && (Tick() % 10) != 0)
 			continue;
 
 		// only allow clients with forced high bandwidth on spectate to receive snapshots on non-global ticks
-		if(!IsGlobalSnap && !(m_aClients[i].m_ForceHighBandwidthOnSpectate && GameServer()->IsClientHighBandwidth(i)))
+		if(!IsGlobalSnap && !(m_vClients[i].m_ForceHighBandwidthOnSpectate && GameServer()->IsClientHighBandwidth(i)))
 			continue;
 
-		{
-			m_SnapshotBuilder.Init(m_aClients[i].m_Sixup);
-
-			// only snap events on global ticks
-			GameServer()->OnSnap(i, IsGlobalSnap, m_aDemoRecorder[i].IsRecording());
-
-			// finish snapshot
-			CSnapshotBuffer Data;
-			int SnapshotSize = m_SnapshotBuilder.Finish(&Data);
-
-			if(m_aDemoRecorder[i].IsRecording())
-			{
-				// write snapshot
-				m_aDemoRecorder[i].RecordSnapshot(Tick(), Data.AsSnapshot(), SnapshotSize);
-			}
-
-			int Crc = Data.AsSnapshot()->Crc();
-
-			// Remove old snapshots. Only the last acked snapshot
-			// is still needed as delta base, keep at most 3
-			// seconds worth for clients that aren't acking.
-			//
-			// This also works for the sentinel value -1 of
-			// `m_LastAckedSnapshot` (before the first ack):
-			// the max then falls back to the 3 second cap.
-			m_aClients[i].m_Snapshots.PurgeUntil(std::max(m_CurrentGameTick - TickSpeed() * 3, m_aClients[i].m_LastAckedSnapshot));
-
-			// save the snapshot
-			m_aClients[i].m_Snapshots.Add(m_CurrentGameTick, time_get(), SnapshotSize, Data.AsSnapshot(), 0, nullptr);
-
-			// find snapshot that we can perform delta against
-			int DeltaTick = -1;
-			const CSnapshot *pDeltashot = CSnapshot::EmptySnapshot();
-			{
-				int DeltashotSize;
-				if(m_aClients[i].m_LastAckedSnapshot >= MIN_TICK)
-				{
-					DeltashotSize = m_aClients[i].m_Snapshots.Get(m_aClients[i].m_LastAckedSnapshot, nullptr, &pDeltashot, nullptr);
-				}
-				else
-				{
-					DeltashotSize = -1;
-				}
-				if(DeltashotSize >= 0)
-				{
-					DeltaTick = m_aClients[i].m_LastAckedSnapshot;
-				}
-				else
-				{
-					// no acked package found, force client to recover rate
-					if(m_aClients[i].m_SnapRate == CClient::SNAPRATE_FULL)
-						m_aClients[i].m_SnapRate = CClient::SNAPRATE_RECOVER;
-				}
-			}
-
-			// create delta
-			CSnapshotDelta *const pSnapshotDelta = IsSixup(i) ? &m_SnapshotDeltaSixup : &m_SnapshotDelta;
-			CSnapshotDeltaBuffer DeltaData;
-			int DeltaSize = pSnapshotDelta->CreateDelta(pDeltashot, Data.AsSnapshot(), &DeltaData);
-
-			if(DeltaSize)
-			{
-				// compress it
-				const int MaxSize = MAX_SNAPSHOT_PACKSIZE;
-
-				char aCompData[CSnapshot::MAX_SIZE];
-				SnapshotSize = CVariableInt::Compress(DeltaData.m_aData, DeltaSize, aCompData, sizeof(aCompData));
-				const int NumPackets = (SnapshotSize + MaxSize - 1) / MaxSize;
-				if(SnapshotSize < 0 || NumPackets > CSnapshot::MAX_PARTS)
-				{
-					// the client cannot receive this snapshot, it will keep acking the old one
-					log_error("server", "snapshot for client %d is too large to send, delta_size=%d packed_size=%d", i, DeltaSize, SnapshotSize);
-					continue;
-				}
-
-				for(int n = 0, Left = SnapshotSize; Left > 0; n++)
-				{
-					int Chunk = Left < MaxSize ? Left : MaxSize;
-					Left -= Chunk;
-
-					if(NumPackets == 1)
-					{
-						CMsgPacker Msg(NETMSG_SNAPSINGLE, true);
-						Msg.AddInt(m_CurrentGameTick);
-						Msg.AddInt(m_CurrentGameTick - DeltaTick);
-						Msg.AddInt(Crc);
-						Msg.AddInt(Chunk);
-						Msg.AddRaw(&aCompData[n * MaxSize], Chunk);
-						SendMsg(&Msg, MSGFLAG_FLUSH, i);
-					}
-					else
-					{
-						CMsgPacker Msg(NETMSG_SNAP, true);
-						Msg.AddInt(m_CurrentGameTick);
-						Msg.AddInt(m_CurrentGameTick - DeltaTick);
-						Msg.AddInt(NumPackets);
-						Msg.AddInt(n);
-						Msg.AddInt(Crc);
-						Msg.AddInt(Chunk);
-						Msg.AddRaw(&aCompData[n * MaxSize], Chunk);
-						SendMsg(&Msg, MSGFLAG_FLUSH, i);
-					}
-				}
-			}
-			else
-			{
-				CMsgPacker Msg(NETMSG_SNAPEMPTY, true);
-				Msg.AddInt(m_CurrentGameTick);
-				Msg.AddInt(m_CurrentGameTick - DeltaTick);
-				SendMsg(&Msg, MSGFLAG_FLUSH, i);
-			}
-		}
+		CUnsentSnapshot Unsent;
+		CreateSnapshot(i, IsGlobalSnap, *m_vpSnapshotThreads[0], &Unsent);
+		SendSnapshot(Unsent, *m_vpSnapshotThreads[0], nullptr);
 	}
 
 	if(IsGlobalSnap)
@@ -1194,11 +1323,100 @@ void CServer::DoSnapshot()
 	}
 }
 
+void CServer::SendSnapshot(const CUnsentSnapshot &Unsent, CSnapshotThread &Thread, CNetSender *pSender)
+{
+	const int ClientId = Unsent.m_ClientId;
+	ms_pSnapshotBuilder = &Thread.m_Builder;
+
+	if(Unsent.m_pPlayers)
+		GameServer()->FinishSnapPlayers(ClientId, Unsent.m_pLastPlayers, Unsent.m_pPlayers);
+	const int Crc = Unsent.m_pSnapshot->Crc() + (Unsent.m_pPlayers ? Unsent.m_pPlayers->m_Crc : 0);
+
+	// create delta
+	const CSnapshotDelta *pSnapshotDelta = Unsent.m_Sixup ? &m_SnapshotDeltaSixup : &m_SnapshotDelta;
+	CSnapshotDeltaBuffer &DeltaData = Thread.m_DeltaData;
+	CSnapshotDeltaWriter DeltaWriter(pSnapshotDelta, &DeltaData);
+	if(Unsent.m_pPlayers)
+		GameServer()->SnapPlayersDelta(Unsent.m_pDeltaPlayers, Unsent.m_pPlayers, true, &DeltaWriter);
+	DeltaWriter.AddSnapshot(Unsent.m_pDeltashot, Unsent.m_pSnapshot);
+	if(Unsent.m_pPlayers)
+		GameServer()->SnapPlayersDelta(Unsent.m_pDeltaPlayers, Unsent.m_pPlayers, false, &DeltaWriter);
+	const int DeltaSize = DeltaWriter.Finish();
+
+	const auto &&Send = [&](CMsgPacker *pMsg) {
+		if(!pSender)
+		{
+			SendMsg(pMsg, MSGFLAG_FLUSH, ClientId);
+			return;
+		}
+		CPacker Pack;
+		if(RepackMsg(pMsg, Pack, Unsent.m_Sixup))
+			pSender->Send(Pack.Data(), Pack.Size());
+	};
+
+	int SnapshotSize = 0;
+	if(DeltaSize)
+	{
+		// compress it
+		const int MaxSize = MAX_SNAPSHOT_PACKSIZE;
+
+		char *pCompData = Thread.m_aCompData;
+		SnapshotSize = CVariableInt::Compress(DeltaData.m_aData, DeltaSize, pCompData, sizeof(Thread.m_aCompData));
+		const int NumPackets = (SnapshotSize + MaxSize - 1) / MaxSize;
+		if(SnapshotSize < 0 || NumPackets > CSnapshot::MAX_PARTS)
+		{
+			// the client cannot receive this snapshot, it will keep acking the old one
+			log_error("server", "snapshot for client %d is too large to send, delta_size=%d packed_size=%d", ClientId, DeltaSize, SnapshotSize);
+			m_vSnapshotSizes[ClientId].store(CSnapshot::MAX_SIZE, std::memory_order_relaxed);
+			if(pSender)
+				pSender->Flush();
+			return;
+		}
+
+		for(int n = 0, Left = SnapshotSize; Left > 0; n++)
+		{
+			int Chunk = Left < MaxSize ? Left : MaxSize;
+			Left -= Chunk;
+
+			if(NumPackets == 1)
+			{
+				CMsgPacker Msg(NETMSG_SNAPSINGLE, true);
+				Msg.AddInt(Unsent.m_Tick);
+				Msg.AddInt(Unsent.m_Tick - Unsent.m_DeltaTick);
+				Msg.AddInt(Crc);
+				Msg.AddInt(Chunk);
+				Msg.AddRaw(&pCompData[n * MaxSize], Chunk);
+				Send(&Msg);
+			}
+			else
+			{
+				CMsgPacker Msg(NETMSG_SNAP, true);
+				Msg.AddInt(Unsent.m_Tick);
+				Msg.AddInt(Unsent.m_Tick - Unsent.m_DeltaTick);
+				Msg.AddInt(NumPackets);
+				Msg.AddInt(n);
+				Msg.AddInt(Crc);
+				Msg.AddInt(Chunk);
+				Msg.AddRaw(&pCompData[n * MaxSize], Chunk);
+				Send(&Msg);
+			}
+		}
+	}
+	else
+	{
+		CMsgPacker Msg(NETMSG_SNAPEMPTY, true);
+		Msg.AddInt(Unsent.m_Tick);
+		Msg.AddInt(Unsent.m_Tick - Unsent.m_DeltaTick);
+		Send(&Msg);
+	}
+	m_vSnapshotSizes[ClientId].store(SnapshotSize, std::memory_order_relaxed);
+}
+
 int CServer::ClientRejoinCallback(int ClientId, void *pUser, bool Sixup, bool VanillaAuth)
 {
 	CServer *pThis = (CServer *)pUser;
 
-	if(!pThis->m_aClients[ClientId].IsKnownToGame())
+	if(!pThis->m_vClients[ClientId].IsKnownToGame())
 	{
 		DelClientCallback(ClientId, "reconnect", pUser);
 		if(VanillaAuth)
@@ -1206,18 +1424,20 @@ int CServer::ClientRejoinCallback(int ClientId, void *pUser, bool Sixup, bool Va
 		return NewClientCallback(ClientId, pUser, Sixup);
 	}
 
-	pThis->m_aClients[ClientId].m_AuthKey = -1;
-	pThis->m_aClients[ClientId].m_pRconCmdToSend = nullptr;
-	pThis->m_aClients[ClientId].m_MaplistEntryToSend = CClient::MAPLIST_UNINITIALIZED;
-	pThis->m_aClients[ClientId].m_DDNetVersion = VERSION_NONE;
-	pThis->m_aClients[ClientId].m_GotDDNetVersionPacket = false;
-	pThis->m_aClients[ClientId].m_DDNetVersionSettled = false;
+	pThis->m_vClients[ClientId].m_AuthKey = -1;
+	pThis->m_vClients[ClientId].m_pRconCmdToSend = nullptr;
+	pThis->m_vClients[ClientId].m_MaplistEntryToSend = CClient::MAPLIST_UNINITIALIZED;
+	pThis->m_vClients[ClientId].m_DDNetVersion = VERSION_NONE;
+	pThis->m_vClients[ClientId].m_GotDDNetVersionPacket = false;
+	pThis->m_vClients[ClientId].m_DDNetVersionSettled = false;
+	pThis->m_QueuedRconLines.erase(ClientId);
 
-	pThis->m_aClients[ClientId].Reset();
+	pThis->GameServer()->ClearPlayerMap(ClientId);
+	pThis->m_vClients[ClientId].Reset();
 	// Keep game slot
-	pThis->m_aClients[ClientId].m_IngameBeforeRejoin = true;
-	pThis->m_aClients[ClientId].m_State = CClient::STATE_CONNECTING;
-	pThis->m_aClients[ClientId].m_Sixup = Sixup;
+	pThis->m_vClients[ClientId].m_IngameBeforeRejoin = true;
+	pThis->m_vClients[ClientId].m_State = CClient::STATE_CONNECTING;
+	pThis->m_vClients[ClientId].m_Sixup = Sixup;
 
 	pThis->GameServer()->TeehistorianRecordPlayerRejoin(ClientId);
 	pThis->Antibot()->OnEngineClientDrop(ClientId, "rejoin");
@@ -1234,24 +1454,24 @@ int CServer::NewClientNoAuthCallback(int ClientId, void *pUser)
 {
 	CServer *pThis = (CServer *)pUser;
 
-	pThis->m_aClients[ClientId].m_State = CClient::STATE_CONNECTING;
-	pThis->m_aClients[ClientId].m_DnsblState = EDnsblState::NONE;
-	pThis->m_aClients[ClientId].m_pDnsblLookup = nullptr;
-	pThis->m_aClients[ClientId].m_aName[0] = 0;
-	pThis->m_aClients[ClientId].m_aClan[0] = 0;
-	pThis->m_aClients[ClientId].m_Country = CountryCode::DEFAULT;
-	pThis->m_aClients[ClientId].m_AuthKey = -1;
-	pThis->m_aClients[ClientId].m_AuthTries = 0;
-	pThis->m_aClients[ClientId].m_AuthHidden = false;
-	pThis->m_aClients[ClientId].m_pRconCmdToSend = nullptr;
-	pThis->m_aClients[ClientId].m_MaplistEntryToSend = CClient::MAPLIST_UNINITIALIZED;
-	pThis->m_aClients[ClientId].m_ShowIps = false;
-	pThis->m_aClients[ClientId].m_DebugDummy = false;
-	pThis->m_aClients[ClientId].m_ForceHighBandwidthOnSpectate = false;
-	pThis->m_aClients[ClientId].m_DDNetVersion = VERSION_NONE;
-	pThis->m_aClients[ClientId].m_GotDDNetVersionPacket = false;
-	pThis->m_aClients[ClientId].m_DDNetVersionSettled = false;
-	pThis->m_aClients[ClientId].Reset();
+	pThis->m_vClients[ClientId].m_State = CClient::STATE_CONNECTING;
+	pThis->m_vClients[ClientId].m_DnsblState = EDnsblState::NONE;
+	pThis->m_vClients[ClientId].m_pDnsblLookup = nullptr;
+	pThis->StoreClientName(ClientId, "");
+	pThis->m_vClients[ClientId].m_aClan[0] = 0;
+	pThis->m_vClients[ClientId].m_Country = CountryCode::DEFAULT;
+	pThis->m_vClients[ClientId].m_AuthKey = -1;
+	pThis->m_vClients[ClientId].m_AuthTries = 0;
+	pThis->m_vClients[ClientId].m_AuthHidden = false;
+	pThis->m_vClients[ClientId].m_pRconCmdToSend = nullptr;
+	pThis->m_vClients[ClientId].m_MaplistEntryToSend = CClient::MAPLIST_UNINITIALIZED;
+	pThis->m_vClients[ClientId].m_ShowIps = false;
+	pThis->m_vClients[ClientId].m_DebugDummy = false;
+	pThis->m_vClients[ClientId].m_ForceHighBandwidthOnSpectate = false;
+	pThis->m_vClients[ClientId].m_DDNetVersion = VERSION_NONE;
+	pThis->m_vClients[ClientId].m_GotDDNetVersionPacket = false;
+	pThis->m_vClients[ClientId].m_DDNetVersionSettled = false;
+	pThis->m_vClients[ClientId].Reset();
 
 	pThis->GameServer()->TeehistorianRecordPlayerJoin(ClientId, false);
 	pThis->Antibot()->OnEngineClientJoin(ClientId);
@@ -1267,27 +1487,27 @@ int CServer::NewClientNoAuthCallback(int ClientId, void *pUser)
 int CServer::NewClientCallback(int ClientId, void *pUser, bool Sixup)
 {
 	CServer *pThis = (CServer *)pUser;
-	pThis->m_aClients[ClientId].m_State = CClient::STATE_PREAUTH;
-	pThis->m_aClients[ClientId].m_DnsblState = EDnsblState::NONE;
-	pThis->m_aClients[ClientId].m_pDnsblLookup = nullptr;
-	pThis->m_aClients[ClientId].m_aName[0] = 0;
-	pThis->m_aClients[ClientId].m_aClan[0] = 0;
-	pThis->m_aClients[ClientId].m_Country = CountryCode::DEFAULT;
-	pThis->m_aClients[ClientId].m_AuthKey = -1;
-	pThis->m_aClients[ClientId].m_AuthTries = 0;
-	pThis->m_aClients[ClientId].m_AuthHidden = false;
-	pThis->m_aClients[ClientId].m_pRconCmdToSend = nullptr;
-	pThis->m_aClients[ClientId].m_MaplistEntryToSend = CClient::MAPLIST_UNINITIALIZED;
-	pThis->m_aClients[ClientId].m_Traffic = 0;
-	pThis->m_aClients[ClientId].m_TrafficSince = 0;
-	pThis->m_aClients[ClientId].m_ShowIps = false;
-	pThis->m_aClients[ClientId].m_DebugDummy = false;
-	pThis->m_aClients[ClientId].m_ForceHighBandwidthOnSpectate = false;
-	pThis->m_aClients[ClientId].m_DDNetVersion = VERSION_NONE;
-	pThis->m_aClients[ClientId].m_GotDDNetVersionPacket = false;
-	pThis->m_aClients[ClientId].m_DDNetVersionSettled = false;
-	pThis->m_aClients[ClientId].Reset();
-	pThis->m_aClients[ClientId].m_Sixup = Sixup;
+	pThis->m_vClients[ClientId].m_State = CClient::STATE_PREAUTH;
+	pThis->m_vClients[ClientId].m_DnsblState = EDnsblState::NONE;
+	pThis->m_vClients[ClientId].m_pDnsblLookup = nullptr;
+	pThis->StoreClientName(ClientId, "");
+	pThis->m_vClients[ClientId].m_aClan[0] = 0;
+	pThis->m_vClients[ClientId].m_Country = CountryCode::DEFAULT;
+	pThis->m_vClients[ClientId].m_AuthKey = -1;
+	pThis->m_vClients[ClientId].m_AuthTries = 0;
+	pThis->m_vClients[ClientId].m_AuthHidden = false;
+	pThis->m_vClients[ClientId].m_pRconCmdToSend = nullptr;
+	pThis->m_vClients[ClientId].m_MaplistEntryToSend = CClient::MAPLIST_UNINITIALIZED;
+	pThis->m_vClients[ClientId].m_Traffic = 0;
+	pThis->m_vClients[ClientId].m_TrafficSince = 0;
+	pThis->m_vClients[ClientId].m_ShowIps = false;
+	pThis->m_vClients[ClientId].m_DebugDummy = false;
+	pThis->m_vClients[ClientId].m_ForceHighBandwidthOnSpectate = false;
+	pThis->m_vClients[ClientId].m_DDNetVersion = VERSION_NONE;
+	pThis->m_vClients[ClientId].m_GotDDNetVersionPacket = false;
+	pThis->m_vClients[ClientId].m_DDNetVersionSettled = false;
+	pThis->m_vClients[ClientId].Reset();
+	pThis->m_vClients[ClientId].m_Sixup = Sixup;
 
 	pThis->GameServer()->TeehistorianRecordPlayerJoin(ClientId, Sixup);
 	pThis->Antibot()->OnEngineClientJoin(ClientId);
@@ -1319,9 +1539,9 @@ void CServer::InitDnsbl(int ClientId)
 		str_format(aBuf, sizeof(aBuf), "%s.%d.%d.%d.%d.%s", Config()->m_SvDnsblKey, Addr.ip[3], Addr.ip[2], Addr.ip[1], Addr.ip[0], Config()->m_SvDnsblHost);
 	}
 
-	m_aClients[ClientId].m_pDnsblLookup = std::make_shared<CHostLookup>(aBuf, NETTYPE_IPV4);
-	Engine()->AddJob(m_aClients[ClientId].m_pDnsblLookup);
-	m_aClients[ClientId].m_DnsblState = EDnsblState::PENDING;
+	m_vClients[ClientId].m_pDnsblLookup = std::make_shared<CHostLookup>(aBuf, NETTYPE_IPV4);
+	Engine()->AddJob(m_vClients[ClientId].m_pDnsblLookup);
+	m_vClients[ClientId].m_DnsblState = EDnsblState::PENDING;
 }
 
 #ifdef CONF_FAMILY_UNIX
@@ -1355,31 +1575,32 @@ int CServer::DelClientCallback(int ClientId, const char *pReason, void *pUser)
 #endif
 
 	// notify the mod about the drop
-	if(pThis->m_aClients[ClientId].m_State >= CClient::STATE_READY || pThis->m_aClients[ClientId].m_IngameBeforeRejoin)
+	if(pThis->m_vClients[ClientId].m_State >= CClient::STATE_READY || pThis->m_vClients[ClientId].m_IngameBeforeRejoin)
 		pThis->GameServer()->OnClientDrop(ClientId, pReason);
 
-	pThis->m_aClients[ClientId].m_State = CClient::STATE_EMPTY;
-	pThis->m_aClients[ClientId].m_DnsblState = EDnsblState::NONE;
-	pThis->m_aClients[ClientId].m_pDnsblLookup = nullptr;
-	pThis->m_aClients[ClientId].m_aName[0] = 0;
-	pThis->m_aClients[ClientId].m_aClan[0] = 0;
-	pThis->m_aClients[ClientId].m_Country = CountryCode::DEFAULT;
-	pThis->m_aClients[ClientId].m_AuthKey = -1;
-	pThis->m_aClients[ClientId].m_AuthTries = 0;
-	pThis->m_aClients[ClientId].m_AuthHidden = false;
-	pThis->m_aClients[ClientId].m_pRconCmdToSend = nullptr;
-	pThis->m_aClients[ClientId].m_MaplistEntryToSend = CClient::MAPLIST_UNINITIALIZED;
-	pThis->m_aClients[ClientId].m_Traffic = 0;
-	pThis->m_aClients[ClientId].m_TrafficSince = 0;
-	pThis->m_aClients[ClientId].m_ShowIps = false;
-	pThis->m_aClients[ClientId].m_DebugDummy = false;
-	pThis->m_aClients[ClientId].m_ForceHighBandwidthOnSpectate = false;
-	pThis->m_aPrevStates[ClientId] = CClient::STATE_EMPTY;
-	pThis->m_aClients[ClientId].m_Snapshots.PurgeAll();
-	pThis->m_aClients[ClientId].m_Sixup = false;
-	pThis->m_aClients[ClientId].m_RedirectDropTime = 0;
-	pThis->m_aClients[ClientId].m_IngameBeforeRejoin = false;
-	pThis->m_aClients[ClientId].m_HasPersistentData = false;
+	pThis->m_vClients[ClientId].m_State = CClient::STATE_EMPTY;
+	pThis->m_vClients[ClientId].m_DnsblState = EDnsblState::NONE;
+	pThis->m_vClients[ClientId].m_pDnsblLookup = nullptr;
+	pThis->StoreClientName(ClientId, "");
+	pThis->m_vClients[ClientId].m_aClan[0] = 0;
+	pThis->m_vClients[ClientId].m_Country = CountryCode::DEFAULT;
+	pThis->m_vClients[ClientId].m_AuthKey = -1;
+	pThis->m_vClients[ClientId].m_AuthTries = 0;
+	pThis->m_vClients[ClientId].m_AuthHidden = false;
+	pThis->m_vClients[ClientId].m_pRconCmdToSend = nullptr;
+	pThis->m_vClients[ClientId].m_MaplistEntryToSend = CClient::MAPLIST_UNINITIALIZED;
+	pThis->m_vClients[ClientId].m_Traffic = 0;
+	pThis->m_vClients[ClientId].m_TrafficSince = 0;
+	pThis->m_vClients[ClientId].m_ShowIps = false;
+	pThis->m_vClients[ClientId].m_DebugDummy = false;
+	pThis->m_vClients[ClientId].m_ForceHighBandwidthOnSpectate = false;
+	pThis->m_vClients[ClientId].m_PrevState = CClient::STATE_EMPTY;
+	pThis->m_vClients[ClientId].m_pSnapshots = std::make_shared<CSnapshotStorage>();
+	pThis->m_vClients[ClientId].m_Sixup = false;
+	pThis->m_vClients[ClientId].m_RedirectDropTime = 0;
+	pThis->m_vClients[ClientId].m_IngameBeforeRejoin = false;
+	pThis->m_vClients[ClientId].m_HasPersistentData = false;
+	pThis->m_QueuedRconLines.erase(ClientId);
 
 	pThis->GameServer()->TeehistorianRecordPlayerDrop(ClientId, pReason);
 	pThis->Antibot()->OnEngineClientDrop(ClientId, pReason);
@@ -1443,11 +1664,12 @@ void CServer::SendMap(int ClientId)
 		SendMsg(&Msg, MSGFLAG_VITAL | MSGFLAG_FLUSH, ClientId);
 	}
 
-	m_aClients[ClientId].m_NextMapChunk = 0;
-	m_aClients[ClientId].m_NumMapChunks = 0;
+	m_vClients[ClientId].m_NextMapChunk = 0;
+	m_vClients[ClientId].m_NumMapChunks = 0;
+	m_vClients[ClientId].m_MapDownload = m_NumMapDownloads++;
 }
 
-void CServer::SendMapData(int ClientId, int Chunk)
+bool CServer::SendMapData(int ClientId, int Chunk)
 {
 	int MapType = IsSixup(ClientId) ? MAP_TYPE_SIXUP : MAP_TYPE_SIX;
 	unsigned int ChunkSize = NET_MAX_CHUNK_SIZE - 128;
@@ -1456,13 +1678,13 @@ void CServer::SendMapData(int ClientId, int Chunk)
 
 	// drop faulty map data requests
 	if(Chunk < 0 || Offset > m_aCurrentMapSize[MapType])
-		return;
+		return false;
 
 	// a client can ask for the same chunk any number of times
-	CClient &Client = m_aClients[ClientId];
+	CClient &Client = m_vClients[ClientId];
 	const unsigned int NumChunks = (m_aCurrentMapSize[MapType] + ChunkSize - 1) / ChunkSize;
 	if(Client.m_NumMapChunks >= (int)(2 * NumChunks))
-		return;
+		return false;
 	Client.m_NumMapChunks++;
 
 	if(Offset + ChunkSize >= m_aCurrentMapSize[MapType])
@@ -1488,6 +1710,47 @@ void CServer::SendMapData(int ClientId, int Chunk)
 		str_format(aBuf, sizeof(aBuf), "sending chunk %d with size %d", Chunk, ChunkSize);
 		Console()->Print(IConsole::OUTPUT_LEVEL_DEBUG, "server", aBuf);
 	}
+	return true;
+}
+
+void CServer::RequestMapData(int ClientId, int Chunk)
+{
+	if(!HasManyClients())
+	{
+		SendMapData(ClientId, Chunk);
+		return;
+	}
+
+	constexpr size_t MaxRequests = 128;
+	CClient &Client = m_vClients[ClientId];
+	if(Client.m_vMapRequests.size() >= MaxRequests)
+		return;
+	Client.m_vMapRequests.push_back(Chunk);
+	m_MapRequests[Client.m_MapDownload] = ClientId;
+}
+
+void CServer::SendRequestedMapData()
+{
+	constexpr int MinChunks = 128;
+	constexpr int MaxChunks = 512;
+	int NumChunks = 0;
+	while(NumChunks < std::min(MaxChunks, m_NumMapChunksLeft) && !m_MapRequests.empty())
+	{
+		if(NumChunks >= MinChunks && time_get_impl() > TickStartTime(Tick() + 1))
+			break;
+
+		const auto [Download, ClientId] = *m_MapRequests.begin();
+		CClient &Client = m_vClients[ClientId];
+		if(Client.m_State < CClient::STATE_CONNECTING || Client.m_MapDownload != Download || Client.m_vMapRequests.empty())
+		{
+			m_MapRequests.erase(m_MapRequests.begin());
+			continue;
+		}
+		if(SendMapData(ClientId, Client.m_vMapRequests.front()))
+			NumChunks++;
+		Client.m_vMapRequests.erase(Client.m_vMapRequests.begin());
+	}
+	m_NumMapChunksLeft -= NumChunks;
 }
 
 void CServer::SendMapReload(int ClientId)
@@ -1504,9 +1767,32 @@ void CServer::SendConnectionReady(int ClientId)
 
 void CServer::SendRconLine(int ClientId, const char *pLine)
 {
+	if(HasManyClients())
+	{
+		std::deque<std::string> &Lines = m_QueuedRconLines[ClientId];
+		if(Lines.size() < MAX_QUEUED_RCON_LINES)
+			Lines.emplace_back(pLine);
+		return;
+	}
+
 	CMsgPacker Msg(NETMSG_RCON_LINE, true);
 	Msg.AddString(pLine, 512);
 	SendMsg(&Msg, MSGFLAG_VITAL, ClientId);
+}
+
+void CServer::SendQueuedRconLines()
+{
+	for(auto It = m_QueuedRconLines.begin(); It != m_QueuedRconLines.end();)
+	{
+		auto &[ClientId, Lines] = *It;
+		for(; !Lines.empty() && m_NetServer.NumUnackedChunks(ClientId) < MAX_CLIENTS; Lines.pop_front())
+		{
+			CMsgPacker Msg(NETMSG_RCON_LINE, true);
+			Msg.AddString(Lines.front().c_str(), 512);
+			SendMsg(&Msg, MSGFLAG_VITAL, ClientId);
+		}
+		It = Lines.empty() ? m_QueuedRconLines.erase(It) : std::next(It);
+	}
 }
 
 void CServer::SendRconLogLine(int ClientId, const CLogMessage *pMessage)
@@ -1517,16 +1803,16 @@ void CServer::SendRconLogLine(int ClientId, const CLogMessage *pMessage)
 
 	if(ClientId == -1)
 	{
-		for(int i = 0; i < MAX_CLIENTS; i++)
+		for(const int AuthedId : m_vAuthedClientIds)
 		{
-			if(m_aClients[i].m_State != CClient::STATE_EMPTY && IsRconAuthedAdmin(i))
-				SendRconLine(i, m_aClients[i].m_ShowIps ? aLine : aLineWithoutIps);
+			if(m_vClients[AuthedId].m_State != CClient::STATE_EMPTY && IsRconAuthedAdmin(AuthedId))
+				SendRconLine(AuthedId, m_vClients[AuthedId].m_ShowIps ? aLine : aLineWithoutIps);
 		}
 	}
 	else
 	{
-		if(m_aClients[ClientId].m_State != CClient::STATE_EMPTY)
-			SendRconLine(ClientId, m_aClients[ClientId].m_ShowIps ? aLine : aLineWithoutIps);
+		if(m_vClients[ClientId].m_State != CClient::STATE_EMPTY)
+			SendRconLine(ClientId, m_vClients[ClientId].m_ShowIps ? aLine : aLineWithoutIps);
 	}
 }
 
@@ -1572,7 +1858,7 @@ int CServer::NumRconCommands(int ClientId)
 
 void CServer::UpdateClientRconCommands(int ClientId)
 {
-	CClient &Client = m_aClients[ClientId];
+	CClient &Client = m_vClients[ClientId];
 	if(Client.m_State != CClient::STATE_INGAME ||
 		!IsRconAuthed(ClientId) ||
 		Client.m_pRconCmdToSend == nullptr)
@@ -1616,7 +1902,7 @@ void CServer::SendMaplistGroupEnd(int ClientId)
 
 void CServer::UpdateClientMaplistEntries(int ClientId)
 {
-	CClient &Client = m_aClients[ClientId];
+	CClient &Client = m_vClients[ClientId];
 	if(Client.m_State != CClient::STATE_INGAME ||
 		!IsRconAuthed(ClientId) ||
 		Client.m_Sixup ||
@@ -1754,7 +2040,7 @@ bool CServer::CheckReservedSlotAuth(int ClientId, const char *pPassword)
 bool CServer::TakePreInputBudget(int ClientId)
 {
 	// nothing stops a client from sending more than one input per tick
-	CClient &Client = m_aClients[ClientId];
+	CClient &Client = m_vClients[ClientId];
 	if(Client.m_PreInputsTick != Tick())
 	{
 		Client.m_PreInputsTick = Tick();
@@ -1769,7 +2055,24 @@ bool CServer::TakePreInputBudget(int ClientId)
 	return true;
 }
 
-void CServer::ProcessClientPacket(CNetChunk *pPacket)
+bool CServer::CanHandleParallel(const CNetChunk &Packet) const
+{
+	if(m_pAntibot->IsClientSupported(Packet.m_ClientId))
+		return false;
+
+	const CClient &Client = m_vClients[Packet.m_ClientId];
+	if(Client.m_State != CClient::STATE_INGAME || Client.IsRecording())
+		return false;
+
+	if(Config()->m_SvNetlimit && Client.m_Traffic > (double)(Config()->m_SvNetlimit * 1024) / time_freq())
+		return false;
+
+	CUnpacker Unpacker;
+	Unpacker.Reset(Packet.m_pData, Packet.m_DataSize);
+	return Unpacker.GetInt() == ((NETMSG_INPUT << 1) | 1) && !Unpacker.Error();
+}
+
+void CServer::ProcessClientPacket(const CNetChunk *pPacket, int64_t RecvTime)
 {
 	int ClientId = pPacket->m_ClientId;
 	CUnpacker Unpacker;
@@ -1786,7 +2089,7 @@ void CServer::ProcessClientPacket(CNetChunk *pPacket)
 		return;
 	}
 
-	if(m_aClients[ClientId].m_Sixup && (Msg = MsgFromSixup(Msg, Sys)) < 0)
+	if(m_vClients[ClientId].m_Sixup && (Msg = MsgFromSixup(Msg, Sys)) < 0)
 	{
 		return;
 	}
@@ -1794,19 +2097,19 @@ void CServer::ProcessClientPacket(CNetChunk *pPacket)
 	if(Config()->m_SvNetlimit && Msg != NETMSG_REQUEST_MAP_DATA)
 	{
 		int64_t Now = time_get();
-		int64_t Diff = Now - m_aClients[ClientId].m_TrafficSince;
+		int64_t Diff = Now - m_vClients[ClientId].m_TrafficSince;
 		double Alpha = Config()->m_SvNetlimitAlpha / 100.0;
 		double Limit = (double)(Config()->m_SvNetlimit * 1024) / time_freq();
 
-		if(m_aClients[ClientId].m_Traffic > Limit)
+		if(m_vClients[ClientId].m_Traffic > Limit)
 		{
 			m_NetServer.NetBan()->BanAddr(&pPacket->m_Address, 600, "Stressing network", false);
 			return;
 		}
 		if(Diff > 100)
 		{
-			m_aClients[ClientId].m_Traffic = (Alpha * ((double)pPacket->m_DataSize / Diff)) + (1.0 - Alpha) * m_aClients[ClientId].m_Traffic;
-			m_aClients[ClientId].m_TrafficSince = Now;
+			m_vClients[ClientId].m_Traffic = (Alpha * ((double)pPacket->m_DataSize / Diff)) + (1.0 - Alpha) * m_vClients[ClientId].m_Traffic;
+			m_vClients[ClientId].m_TrafficSince = Now;
 		}
 	}
 
@@ -1859,14 +2162,14 @@ void CServer::ProcessClientPacket(CNetChunk *pPacket)
 		}
 		else if(Msg == NETMSG_REQUEST_MAP_DATA)
 		{
-			if(m_aClients[ClientId].m_State < CClient::STATE_CONNECTING)
+			if(m_vClients[ClientId].m_State < CClient::STATE_CONNECTING)
 				return;
 
-			if(m_aClients[ClientId].m_Sixup)
+			if(m_vClients[ClientId].m_Sixup)
 			{
 				for(int i = 0; i < Config()->m_SvMapWindow; i++)
 				{
-					SendMapData(ClientId, m_aClients[ClientId].m_NextMapChunk++);
+					RequestMapData(ClientId, m_vClients[ClientId].m_NextMapChunk++);
 				}
 				return;
 			}
@@ -1878,11 +2181,11 @@ void CServer::ProcessClientPacket(CNetChunk *pPacket)
 			}
 			if(Chunk == 0)
 			{
-				m_aClients[ClientId].m_NextMapChunk = 0;
+				m_vClients[ClientId].m_NextMapChunk = 0;
 			}
-			if(Chunk != m_aClients[ClientId].m_NextMapChunk || !Config()->m_SvFastDownload)
+			if(Chunk != m_vClients[ClientId].m_NextMapChunk || !Config()->m_SvFastDownload)
 			{
-				SendMapData(ClientId, Chunk);
+				RequestMapData(ClientId, Chunk);
 				return;
 			}
 
@@ -1890,11 +2193,11 @@ void CServer::ProcessClientPacket(CNetChunk *pPacket)
 			{
 				for(int i = 0; i < Config()->m_SvMapWindow; i++)
 				{
-					SendMapData(ClientId, i);
+					RequestMapData(ClientId, i);
 				}
 			}
-			SendMapData(ClientId, Config()->m_SvMapWindow + m_aClients[ClientId].m_NextMapChunk);
-			m_aClients[ClientId].m_NextMapChunk++;
+			RequestMapData(ClientId, Config()->m_SvMapWindow + m_vClients[ClientId].m_NextMapChunk);
+			m_vClients[ClientId].m_NextMapChunk++;
 		}
 		else if(Msg == NETMSG_READY)
 		{
@@ -1910,7 +2213,7 @@ void CServer::ProcessClientPacket(CNetChunk *pPacket)
 			{
 				return;
 			}
-			if(m_aClients[ClientId].m_State != CClient::STATE_INGAME)
+			if(m_vClients[ClientId].m_State != CClient::STATE_INGAME)
 			{
 				return;
 			}
@@ -1940,30 +2243,38 @@ void CServer::ProcessClientPacket(CNetChunk *pPacket)
 				return;
 			}
 
-			m_aClients[ClientId].m_LastAckedSnapshot = LastAckedSnapshot;
-			if(m_aClients[ClientId].m_LastAckedSnapshot >= MIN_TICK)
+			m_vClients[ClientId].m_LastAckedSnapshot = LastAckedSnapshot;
+			if(m_vClients[ClientId].m_LastAckedSnapshot >= MIN_TICK)
 			{
-				m_aClients[ClientId].m_SnapRate = CClient::SNAPRATE_FULL;
+				m_vClients[ClientId].m_SnapRate = CClient::SNAPRATE_FULL;
 
 				int64_t TagTime;
-				if(m_aClients[ClientId].m_Snapshots.Get(m_aClients[ClientId].m_LastAckedSnapshot, &TagTime, nullptr, nullptr) >= 0)
+				if(m_vClients[ClientId].m_pSnapshots->Get(m_vClients[ClientId].m_LastAckedSnapshot, &TagTime, nullptr, nullptr) >= 0)
 				{
-					m_aClients[ClientId].m_Latency = (int)(((time_get() - TagTime) * 1000) / time_freq());
+					m_vClients[ClientId].m_Latency = (int)(((RecvTime - TagTime) * 1000) / time_freq());
 				}
 			}
 
 			// add message to report the input timing
 			// skip packets that are old
-			if(IntendedTick > m_aClients[ClientId].m_LastInputTick)
+			if(IntendedTick > m_vClients[ClientId].m_LastInputTick)
 			{
-				const int TimeLeft = (TickStartTime(IntendedTick) - time_get()) / (time_freq() / 1000);
+				CClient &Client = m_vClients[ClientId];
+				if(Client.m_LastInputTick == -1)
+					Client.m_KnownDelay = m_TotalDelay;
+				const int64_t RealTimeLeft = TickStartTime(IntendedTick) - RecvTime;
+				const int64_t UnknownDelay = std::clamp<int64_t>(RealTimeLeft - time_freq() / 100, 0, std::min(m_TotalDelay - Client.m_KnownDelay, time_freq() / 4));
+				const int64_t Elapsed = std::min(RecvTime - Client.m_LastInputTime, time_freq() / 2);
+				Client.m_KnownDelay = m_TotalDelay - UnknownDelay + 2 * UnknownDelay * Elapsed / time_freq();
+				Client.m_LastInputTime = RecvTime;
+				const int TimeLeft = (RealTimeLeft + UnknownDelay * 20 / 3) / (time_freq() / 1000);
 
 				CMsgPacker Msgp(NETMSG_INPUTTIMING, true);
 				Msgp.AddInt(IntendedTick);
 				Msgp.AddInt(TimeLeft);
-				SendMsg(&Msgp, 0, ClientId);
+				SendMsg(&Msgp, HasManyClients() ? MSGFLAG_NORECORD : 0, ClientId);
 			}
-			m_aClients[ClientId].m_LastInputTick = IntendedTick;
+			m_vClients[ClientId].m_LastInputTick = IntendedTick;
 
 			IntendedTick = std::max(IntendedTick, Tick() + 1);
 
@@ -1977,15 +2288,16 @@ void CServer::ProcessClientPacket(CNetChunk *pPacket)
 				return;
 			}
 
-			CClient::CInput *pInput = &m_aClients[ClientId].m_aInputs[m_aClients[ClientId].m_CurrentInput];
-			pInput->m_GameTick = IntendedTick;
-			mem_copy(pInput->m_aData, aInputData, Size);
+			CClient::CInput *pInput = &m_vClients[ClientId].m_aInputs[m_vClients[ClientId].m_CurrentInput];
+			m_vClients[ClientId].m_aInputTicks[m_vClients[ClientId].m_CurrentInput] = IntendedTick;
+			static_assert(sizeof(pInput->m_aData) == sizeof(CNetObj_PlayerInput));
+			mem_copy(pInput->m_aData, aInputData, sizeof(pInput->m_aData));
 
 			// Bound before the pre-input relay below, so that the other clients predict
 			// with the same input as this server uses
 			GameServer()->OnClientPrepareInput(ClientId, pInput->m_aData);
 
-			if(g_Config.m_SvPreInput &&
+			if(g_Config.m_SvPreInput && !HasManyClients() &&
 				IntendedTick <= Tick() + 4 * TickSpeed() + 1 &&
 				TakePreInputBudget(ClientId))
 			{
@@ -2005,9 +2317,9 @@ void CServer::ProcessClientPacket(CNetChunk *pPacket)
 				PreInput.m_NextWeapon = pInputData->m_NextWeapon;
 				PreInput.m_PrevWeapon = pInputData->m_PrevWeapon;
 
-				if(mem_comp(&m_aClients[ClientId].m_LastPreInput, &PreInput, sizeof(CNetMsg_Sv_PreInput)) != 0)
+				if(mem_comp(&m_vClients[ClientId].m_LastPreInput, &PreInput, sizeof(CNetMsg_Sv_PreInput)) != 0)
 				{
-					m_aClients[ClientId].m_LastPreInput = PreInput;
+					m_vClients[ClientId].m_LastPreInput = PreInput;
 
 					PreInput.m_Owner = ClientId;
 					PreInput.m_IntendedTick = IntendedTick;
@@ -2016,11 +2328,11 @@ void CServer::ProcessClientPacket(CNetChunk *pPacket)
 					PreInput.m_TargetX = pInputData->m_TargetX;
 					PreInput.m_TargetY = pInputData->m_TargetY;
 
-					for(int Id = 0; Id < MAX_CLIENTS; Id++)
+					for(int Id = 0; Id < MaxClients(); Id++)
 					{
 						if(!aPreInputClients[Id])
 							continue;
-						if(m_aClients[Id].m_SnapRate != CClient::SNAPRATE_FULL)
+						if(m_vClients[Id].m_SnapRate != CClient::SNAPRATE_FULL)
 							continue;
 
 						if(!Translate(PreInput.m_Owner, Id))
@@ -2033,13 +2345,13 @@ void CServer::ProcessClientPacket(CNetChunk *pPacket)
 				}
 			}
 
-			mem_copy(m_aClients[ClientId].m_LatestInput.m_aData, pInput->m_aData, sizeof(m_aClients[ClientId].m_LatestInput.m_aData));
+			mem_copy(m_vClients[ClientId].m_LatestInput.m_aData, pInput->m_aData, sizeof(m_vClients[ClientId].m_LatestInput.m_aData));
 
-			m_aClients[ClientId].m_CurrentInput++;
-			m_aClients[ClientId].m_CurrentInput %= 200;
+			m_vClients[ClientId].m_CurrentInput++;
+			m_vClients[ClientId].m_CurrentInput %= std::size(m_vClients[ClientId].m_aInputs);
 
 			// call the mod with the fresh input data
-			GameServer()->OnClientDirectInput(ClientId, m_aClients[ClientId].m_LatestInput.m_aData);
+			GameServer()->OnClientDirectInput(ClientId, m_vClients[ClientId].m_LatestInput.m_aData);
 		}
 		else if(Msg == NETMSG_RCON_CMD)
 		{
@@ -2096,7 +2408,7 @@ void CServer::ProcessClientPacket(CNetChunk *pPacket)
 			}
 		}
 	}
-	else if(m_aClients[ClientId].m_State >= CClient::STATE_READY)
+	else if(m_vClients[ClientId].m_State >= CClient::STATE_READY)
 	{
 		// game message
 		GameServer()->OnMessage(Msg, &Unpacker, ClientId);
@@ -2105,22 +2417,22 @@ void CServer::ProcessClientPacket(CNetChunk *pPacket)
 
 void CServer::OnNetMsgClientVer(int ClientId, CUuid *pConnectionId, int DDNetVersion, const char *pDDNetVersionStr)
 {
-	if(m_aClients[ClientId].m_State != CClient::STATE_PREAUTH)
+	if(m_vClients[ClientId].m_State != CClient::STATE_PREAUTH)
 		return;
 	if(DDNetVersion < 0)
 		return;
 
-	m_aClients[ClientId].m_ConnectionId = *pConnectionId;
-	m_aClients[ClientId].m_DDNetVersion = DDNetVersion;
-	str_copy(m_aClients[ClientId].m_aDDNetVersionStr, pDDNetVersionStr);
-	m_aClients[ClientId].m_DDNetVersionSettled = true;
-	m_aClients[ClientId].m_GotDDNetVersionPacket = true;
-	m_aClients[ClientId].m_State = CClient::STATE_AUTH;
+	m_vClients[ClientId].m_ConnectionId = *pConnectionId;
+	m_vClients[ClientId].m_DDNetVersion = DDNetVersion;
+	str_copy(m_vClients[ClientId].m_aDDNetVersionStr, pDDNetVersionStr);
+	m_vClients[ClientId].m_DDNetVersionSettled = true;
+	m_vClients[ClientId].m_GotDDNetVersionPacket = true;
+	m_vClients[ClientId].m_State = CClient::STATE_AUTH;
 }
 
 void CServer::OnNetMsgInfo(int ClientId, const char *pVersion, const char *pPasswordOrNullptr)
 {
-	if(m_aClients[ClientId].m_State != CClient::STATE_PREAUTH && m_aClients[ClientId].m_State != CClient::STATE_AUTH)
+	if(m_vClients[ClientId].m_State != CClient::STATE_PREAUTH && m_vClients[ClientId].m_State != CClient::STATE_AUTH)
 		return;
 
 	if(str_comp(pVersion, GameServer()->NetVersion()) != 0 && str_comp(pVersion, "0.7 802f1be60a05665f") != 0)
@@ -2143,17 +2455,10 @@ void CServer::OnNetMsgInfo(int ClientId, const char *pVersion, const char *pPass
 		return;
 	}
 
-	int NumConnectedClients = 0;
-	for(int i = 0; i < MaxClients(); ++i)
-	{
-		if(m_aClients[i].m_State != CClient::STATE_EMPTY)
-		{
-			NumConnectedClients++;
-		}
-	}
-
 	// reserved slot
-	if(NumConnectedClients > MaxClients() - Config()->m_SvReservedSlots && !CheckReservedSlotAuth(ClientId, pPassword))
+	if(Config()->m_SvReservedSlots > 0 &&
+		std::ranges::count_if(m_vClients, [](const CClient &Client) { return Client.m_State != CClient::STATE_EMPTY; }) > MaxClients() - Config()->m_SvReservedSlots &&
+		!CheckReservedSlotAuth(ClientId, pPassword))
 	{
 		m_NetServer.Drop(ClientId, "This server is full");
 		return;
@@ -2161,9 +2466,9 @@ void CServer::OnNetMsgInfo(int ClientId, const char *pVersion, const char *pPass
 
 	SendRconType(ClientId, m_AuthManager.NumNonDefaultKeys() > 0);
 	SendCapabilities(ClientId);
-	m_aClients[ClientId].m_State = CClient::STATE_CONNECTING;
+	m_vClients[ClientId].m_State = CClient::STATE_CONNECTING;
 
-	if(!m_aClients[ClientId].m_IngameBeforeRejoin)
+	if(!m_vClients[ClientId].m_IngameBeforeRejoin)
 	{
 		SendMap(ClientId);
 	}
@@ -2171,7 +2476,7 @@ void CServer::OnNetMsgInfo(int ClientId, const char *pVersion, const char *pPass
 
 void CServer::OnNetMsgReady(int ClientId)
 {
-	if(m_aClients[ClientId].m_State != CClient::STATE_CONNECTING)
+	if(m_vClients[ClientId].m_State != CClient::STATE_CONNECTING)
 		return;
 
 	log_debug(
@@ -2182,15 +2487,15 @@ void CServer::OnNetMsgReady(int ClientId)
 		m_NetServer.HasSecurityToken(ClientId) ? "yes" : "no");
 
 	void *pPersistentData = nullptr;
-	if(m_aClients[ClientId].m_HasPersistentData)
+	if(m_vClients[ClientId].m_HasPersistentData)
 	{
-		pPersistentData = m_aClients[ClientId].m_pPersistentData;
-		m_aClients[ClientId].m_HasPersistentData = false;
+		pPersistentData = m_vClients[ClientId].m_pPersistentData;
+		m_vClients[ClientId].m_HasPersistentData = false;
 	}
-	m_aClients[ClientId].m_State = CClient::STATE_READY;
+	m_vClients[ClientId].m_State = CClient::STATE_READY;
 	SendConnectionReady(ClientId);
 
-	if(m_aClients[ClientId].m_IngameBeforeRejoin)
+	if(m_vClients[ClientId].m_IngameBeforeRejoin)
 	{
 		CNetMsg_Sv_ReadyToEnter Msg;
 		SendPackMsg(&Msg, MSGFLAG_VITAL | MSGFLAG_FLUSH, ClientId);
@@ -2203,7 +2508,7 @@ void CServer::OnNetMsgReady(int ClientId)
 
 void CServer::OnNetMsgEnterGame(int ClientId)
 {
-	if(m_aClients[ClientId].m_State != CClient::STATE_READY)
+	if(m_vClients[ClientId].m_State != CClient::STATE_READY)
 		return;
 	if(!GameServer()->IsClientReady(ClientId))
 		return;
@@ -2214,7 +2519,7 @@ void CServer::OnNetMsgEnterGame(int ClientId)
 		ClientId,
 		ClientAddrString(ClientId, true),
 		IsSixup(ClientId));
-	m_aClients[ClientId].m_State = CClient::STATE_INGAME;
+	m_vClients[ClientId].m_State = CClient::STATE_INGAME;
 	if(!IsSixup(ClientId))
 	{
 		SendServerInfo(ClientAddr(ClientId), -1, SERVERINFO_EXTENDED, false);
@@ -2226,9 +2531,9 @@ void CServer::OnNetMsgEnterGame(int ClientId)
 		SendMsg(&ServerInfoMessage, MSGFLAG_VITAL | MSGFLAG_FLUSH, ClientId);
 	}
 
-	if(m_aClients[ClientId].m_IngameBeforeRejoin)
+	if(m_vClients[ClientId].m_IngameBeforeRejoin)
 	{
-		m_aClients[ClientId].m_IngameBeforeRejoin = false;
+		m_vClients[ClientId].m_IngameBeforeRejoin = false;
 		GameServer()->OnClientRejoin(ClientId);
 	}
 	else
@@ -2241,10 +2546,10 @@ void CServer::OnNetMsgRconCmd(int ClientId, const char *pCmd)
 {
 	if(!str_comp(pCmd, "crashmeplx"))
 	{
-		int Version = m_aClients[ClientId].m_DDNetVersion;
+		int Version = m_vClients[ClientId].m_DDNetVersion;
 		if(GameServer()->PlayerExists(ClientId) && Version < VERSION_DDNET_OLD)
 		{
-			m_aClients[ClientId].m_DDNetVersion = VERSION_DDNET_OLD;
+			m_vClients[ClientId].m_DDNetVersion = VERSION_DDNET_OLD;
 			GameServer()->ReinitPlayerMap(ClientId, false);
 		}
 	}
@@ -2304,12 +2609,14 @@ void CServer::OnNetMsgRconAuth(int ClientId, const char *pName, const char *pPw,
 				SendMsg(&Msgp, MSGFLAG_VITAL, ClientId);
 			}
 
-			m_aClients[ClientId].m_AuthKey = KeySlot;
+			std::erase_if(m_vAuthedClientIds, [&](int AuthedId) { return AuthedId == ClientId || m_vClients[AuthedId].m_AuthKey == -1; });
+			m_vAuthedClientIds.push_back(ClientId);
+			m_vClients[ClientId].m_AuthKey = KeySlot;
 			if(SendRconCmds)
 			{
-				m_aClients[ClientId].m_pRconCmdToSend = Console()->FirstCommandInfo(ClientId, CFGFLAG_SERVER);
+				m_vClients[ClientId].m_pRconCmdToSend = Console()->FirstCommandInfo(ClientId, CFGFLAG_SERVER);
 				SendRconCmdGroupStart(ClientId);
-				if(m_aClients[ClientId].m_pRconCmdToSend == nullptr)
+				if(m_vClients[ClientId].m_pRconCmdToSend == nullptr)
 				{
 					SendRconCmdGroupEnd(ClientId);
 				}
@@ -2329,9 +2636,13 @@ void CServer::OnNetMsgRconAuth(int ClientId, const char *pName, const char *pPw,
 			SendRconLine(ClientId, aBuf);
 			log_info("server", "ClientId=%d authed with key='%s' (%s)", ClientId, pIdent, pRole->Name());
 
-			if(!ClientSupportsServerMaxClients(ClientId))
+			if(!CanUseClientIds(ClientId))
 			{
 				SendRconLine(ClientId, "Your client does not see the real client IDs of this server. Use a more recent DDNet client.");
+			}
+			else if(!ClientSupportsServerMaxClients(ClientId))
+			{
+				SendRconLine(ClientId, "Your client does not see the real client IDs of this server. Only use the client IDs that are shown by the command 'status'.");
 			}
 
 			// DDRace
@@ -2340,11 +2651,11 @@ void CServer::OnNetMsgRconAuth(int ClientId, const char *pName, const char *pPw,
 	}
 	else if(Config()->m_SvRconMaxTries)
 	{
-		m_aClients[ClientId].m_AuthTries++;
+		m_vClients[ClientId].m_AuthTries++;
 		char aBuf[128];
-		str_format(aBuf, sizeof(aBuf), "Wrong password %d/%d.", m_aClients[ClientId].m_AuthTries, Config()->m_SvRconMaxTries);
+		str_format(aBuf, sizeof(aBuf), "Wrong password %d/%d.", m_vClients[ClientId].m_AuthTries, Config()->m_SvRconMaxTries);
 		SendRconLine(ClientId, aBuf);
-		if(m_aClients[ClientId].m_AuthTries >= Config()->m_SvRconMaxTries)
+		if(m_vClients[ClientId].m_AuthTries >= Config()->m_SvRconMaxTries)
 		{
 			if(!Config()->m_SvRconBantime)
 				m_NetServer.Drop(ClientId, "Too many remote console authentication tries");
@@ -2422,18 +2733,8 @@ void CServer::CacheServerInfo(CCache *pCache, int Type, bool SendClients)
 	CPacker p;
 	char aBuf[128];
 
-	// count the players
-	int PlayerCount = 0, ClientCount = 0;
-	for(int i = 0; i < MAX_CLIENTS; i++)
-	{
-		if(m_aClients[i].IncludedInServerInfo())
-		{
-			if(GameServer()->IsClientPlayer(i))
-				PlayerCount++;
-
-			ClientCount++;
-		}
-	}
+	int PlayerCount = m_ServerInfoPlayerCount;
+	int ClientCount = m_ServerInfoClientCount;
 
 	p.Reset();
 
@@ -2480,7 +2781,7 @@ void CServer::CacheServerInfo(CCache *pCache, int Type, bool SendClients)
 	int MaxClients = m_NetServer.MaxClients();
 	// How many clients the used serverinfo protocol supports, has to be tracked
 	// separately to make sure we don't subtract the reserved slots from it
-	int MaxClientsProtocol = MAX_CLIENTS;
+	int MaxClientsProtocol = SERVER_MAX_CLIENTS;
 	if(Type == SERVERINFO_VANILLA || Type == SERVERINFO_INGAME)
 	{
 		if(ClientCount >= VANILLA_MAX_CLIENTS)
@@ -2501,9 +2802,9 @@ void CServer::CacheServerInfo(CCache *pCache, int Type, bool SendClients)
 			const int MaxIncludedClients = ClientCount < MaxClients ? LEGACY_MAX_CLIENTS - 1 : LEGACY_MAX_CLIENTS;
 			PlayerCount = 0;
 			ClientCount = 0;
-			for(int i = 0; i < MAX_CLIENTS && ClientCount < MaxIncludedClients; i++)
+			for(int i = 0; i < MaxClients && ClientCount < MaxIncludedClients; i++)
 			{
-				if(m_aClients[i].IncludedInServerInfo())
+				if(m_vClients[i].IncludedInServerInfo())
 				{
 					if(GameServer()->IsClientPlayer(i))
 						PlayerCount++;
@@ -2575,11 +2876,11 @@ void CServer::CacheServerInfo(CCache *pCache, int Type, bool SendClients)
 	// For legacy 64p, send 24 players per packet.
 	// For extended, send as much players as possible.
 
-	for(int i = 0; i < MAX_CLIENTS; i++)
+	for(int i = 0; i < MaxClients; i++)
 	{
-		if(m_aClients[i].IncludedInServerInfo())
+		if(m_vClients[i].IncludedInServerInfo())
 		{
-			if(Type == SERVERINFO_64_LEGACY && PlayersStored == ClientCount)
+			if(PlayersStored == (Type == SERVERINFO_64_LEGACY ? ClientCount : SERVERINFO_MAX_CLIENTS))
 				break;
 			if(Remaining == 0)
 			{
@@ -2602,12 +2903,12 @@ void CServer::CacheServerInfo(CCache *pCache, int Type, bool SendClients)
 			q.AddString(ClientName(i), MAX_NAME_LENGTH); // client name
 			q.AddString(ClientClan(i), MAX_CLAN_LENGTH); // client clan
 
-			ADD_INT(q, m_aClients[i].m_Country); // client country (ISO 3166-1 numeric)
+			ADD_INT(q, m_vClients[i].m_Country); // client country (ISO 3166-1 numeric)
 
 			int Score;
-			if(m_aClients[i].m_Score.has_value())
+			if(m_vClients[i].m_Score.has_value())
 			{
-				Score = m_aClients[i].m_Score.value();
+				Score = m_vClients[i].m_Score.value();
 				if(Score == -FinishTime::NOT_FINISHED_TIMESCORE)
 					Score = FinishTime::NOT_FINISHED_TIMESCORE - 1;
 				else if(Score == 0) // 0 time isn't displayed otherwise.
@@ -2656,38 +2957,17 @@ void CServer::CacheServerInfoSixup(CCache *pCache, bool SendClients, int MaxCons
 	CPacker Packer;
 	Packer.Reset();
 
-	// Could be moved to a separate function and cached
-	// count the players
-	int PlayerCount = 0, ClientCount = 0, ClientCountAll = 0;
-	for(int i = 0; i < MAX_CLIENTS; i++)
-	{
-		if(m_aClients[i].IncludedInServerInfo())
-		{
-			ClientCountAll++;
-			if(i < MaxConsideredClients)
-			{
-				if(GameServer()->IsClientPlayer(i))
-					PlayerCount++;
-
-				ClientCount++;
-			}
-		}
-	}
-
 	// 0.7 protocol only supports up to LEGACY_MAX_CLIENTS clients.
-	if(ClientCount >= LEGACY_MAX_CLIENTS)
+	const int ClientCountAll = m_ServerInfoClientCount;
+	const int MaxIncludedClients = ClientCountAll < m_NetServer.MaxClients() ? LEGACY_MAX_CLIENTS - 1 : LEGACY_MAX_CLIENTS;
+	int PlayerCount = 0, ClientCount = 0;
+	for(int i = 0; i < MaxConsideredClients && ClientCount < MaxIncludedClients; i++)
 	{
-		const int MaxIncludedClients = ClientCountAll < m_NetServer.MaxClients() ? LEGACY_MAX_CLIENTS - 1 : LEGACY_MAX_CLIENTS;
-		PlayerCount = 0;
-		ClientCount = 0;
-		for(int i = 0; i < MaxConsideredClients && ClientCount < MaxIncludedClients; i++)
+		if(m_vClients[i].IncludedInServerInfo())
 		{
-			if(m_aClients[i].IncludedInServerInfo())
-			{
-				if(GameServer()->IsClientPlayer(i))
-					PlayerCount++;
-				ClientCount++;
-			}
+			if(GameServer()->IsClientPlayer(i))
+				PlayerCount++;
+			ClientCount++;
 		}
 	}
 
@@ -2728,17 +3008,17 @@ void CServer::CacheServerInfoSixup(CCache *pCache, bool SendClients, int MaxCons
 		int ClientsIncluded = 0;
 		for(int i = 0; i < MaxConsideredClients && ClientsIncluded < ClientCount; i++)
 		{
-			if(m_aClients[i].IncludedInServerInfo())
+			if(m_vClients[i].IncludedInServerInfo())
 			{
 				ClientsIncluded++;
 				Packer.AddString(ClientName(i), MAX_NAME_LENGTH); // client name
 				Packer.AddString(ClientClan(i), MAX_CLAN_LENGTH); // client clan
-				Packer.AddInt(m_aClients[i].m_Country); // client country (ISO 3166-1 numeric)
-				Packer.AddInt(m_aClients[i].m_Score.value_or(-1)); // client score
+				Packer.AddInt(m_vClients[i].m_Country); // client country (ISO 3166-1 numeric)
+				Packer.AddInt(m_vClients[i].m_Score.value_or(-1)); // client score
 				Packer.AddInt(GameServer()->IsClientPlayer(i) ? 0 : 1); // flag spectator=1, bot=2 (player=0)
 
 				const int MaxPacketSize = NET_MAX_CONNLESS_PAYLOAD - 128;
-				if(MaxConsideredClients == MAX_CLIENTS)
+				if(MaxConsideredClients == m_NetServer.MaxClients())
 				{
 					if(Packer.Size() > MaxPacketSize - 32) // -32 because repacking will increase the length of the name
 					{
@@ -2822,10 +3102,10 @@ void CServer::GetServerInfoSixup(CPacker *pPacker, bool SendClients)
 
 void CServer::FillAntibot(CAntibotRoundData *pData)
 {
-	for(int ClientId = 0; ClientId < MAX_CLIENTS; ClientId++)
+	for(int ClientId = 0; ClientId < std::min(MaxClients(), (int)ANTIBOT_MAX_CLIENTS); ClientId++)
 	{
 		CAntibotPlayerData *pPlayer = &pData->m_aPlayers[ClientId];
-		if(m_aClients[ClientId].m_State == CServer::CClient::STATE_EMPTY)
+		if(m_vClients[ClientId].m_State == CServer::CClient::STATE_EMPTY)
 		{
 			pPlayer->m_aAddress[0] = '\0';
 		}
@@ -2836,10 +3116,10 @@ void CServer::FillAntibot(CAntibotRoundData *pData)
 			static_assert(std::size((CAntibotPlayerData{}).m_aAddress) >= NETADDR_MAXSTRSIZE);
 			static_assert(std::is_same_v<decltype(CServer{}.ClientAddrStringImpl(ClientId, true)), const std::array<char, NETADDR_MAXSTRSIZE> &>);
 			mem_copy(pPlayer->m_aAddress, ClientAddrStringImpl(ClientId, true).data(), NETADDR_MAXSTRSIZE);
-			pPlayer->m_Sixup = m_aClients[ClientId].m_Sixup;
-			pPlayer->m_DnsblNone = m_aClients[ClientId].m_DnsblState == EDnsblState::NONE;
-			pPlayer->m_DnsblPending = m_aClients[ClientId].m_DnsblState == EDnsblState::PENDING;
-			pPlayer->m_DnsblBlacklisted = m_aClients[ClientId].m_DnsblState == EDnsblState::BLACKLISTED;
+			pPlayer->m_Sixup = m_vClients[ClientId].m_Sixup;
+			pPlayer->m_DnsblNone = m_vClients[ClientId].m_DnsblState == EDnsblState::NONE;
+			pPlayer->m_DnsblPending = m_vClients[ClientId].m_DnsblState == EDnsblState::PENDING;
+			pPlayer->m_DnsblBlacklisted = m_vClients[ClientId].m_DnsblState == EDnsblState::BLACKLISTED;
 			pPlayer->m_Authed = IsRconAuthed(ClientId);
 		}
 	}
@@ -2858,21 +3138,8 @@ void CServer::ExpireServerInfoAndQueueResend()
 
 void CServer::UpdateRegisterServerInfo()
 {
-	// count the players
-	int PlayerCount = 0, ClientCount = 0;
-	for(int i = 0; i < MAX_CLIENTS; i++)
-	{
-		if(m_aClients[i].IncludedInServerInfo())
-		{
-			if(GameServer()->IsClientPlayer(i))
-				PlayerCount++;
-
-			ClientCount++;
-		}
-	}
-
-	int MaxPlayers = std::max(m_NetServer.MaxClients() - std::max(g_Config.m_SvSpectatorSlots, g_Config.m_SvReservedSlots), PlayerCount);
-	int MaxClients = std::max(m_NetServer.MaxClients() - g_Config.m_SvReservedSlots, ClientCount);
+	int MaxPlayers = std::max(m_NetServer.MaxClients() - std::max(g_Config.m_SvSpectatorSlots, g_Config.m_SvReservedSlots), m_ServerInfoPlayerCount);
+	int MaxClients = std::max(m_NetServer.MaxClients() - g_Config.m_SvReservedSlots, m_ServerInfoClientCount);
 	char aMapSha256[SHA256_MAXSTRSIZE];
 
 	sha256_str(m_aCurrentMapSha256[MAP_TYPE_SIX], aMapSha256, sizeof(aMapSha256));
@@ -2902,7 +3169,16 @@ void CServer::UpdateRegisterServerInfo()
 	}
 
 	JsonWriter.WriteAttribute("name");
-	JsonWriter.WriteStrValue(g_Config.m_SvName);
+	if(m_NetServer.MaxClients() <= SERVERINFO_MAX_CLIENTS)
+	{
+		JsonWriter.WriteStrValue(g_Config.m_SvName);
+	}
+	else
+	{
+		char aName[256];
+		str_format(aName, sizeof(aName), "%s [%d/%d]", g_Config.m_SvName, m_ServerInfoClientCount, MaxClients);
+		JsonWriter.WriteStrValue(aName);
+	}
 
 	JsonWriter.WriteAttribute("map");
 	JsonWriter.BeginObject();
@@ -2960,10 +3236,11 @@ void CServer::UpdateRegisterServerInfo()
 	JsonWriter.WriteAttribute("clients");
 	JsonWriter.BeginArray();
 
-	for(int i = 0; i < MAX_CLIENTS; i++)
+	for(int i = 0, NumWritten = 0; i < m_NetServer.MaxClients() && NumWritten < SERVERINFO_MAX_CLIENTS && JsonWriter.OutputSize() < 31 * 1024; i++)
 	{
-		if(m_aClients[i].IncludedInServerInfo())
+		if(m_vClients[i].IncludedInServerInfo())
 		{
+			NumWritten++;
 			JsonWriter.BeginObject();
 
 			JsonWriter.WriteAttribute("name");
@@ -2973,10 +3250,10 @@ void CServer::UpdateRegisterServerInfo()
 			JsonWriter.WriteStrValue(ClientClan(i));
 
 			JsonWriter.WriteAttribute("country");
-			JsonWriter.WriteIntValue(m_aClients[i].m_Country); // ISO 3166-1 numeric
+			JsonWriter.WriteIntValue(m_vClients[i].m_Country); // ISO 3166-1 numeric
 
 			JsonWriter.WriteAttribute("score");
-			JsonWriter.WriteIntValue(m_aClients[i].m_Score.value_or(FinishTime::NOT_FINISHED_TIMESCORE));
+			JsonWriter.WriteIntValue(m_vClients[i].m_Score.value_or(FinishTime::NOT_FINISHED_TIMESCORE));
 
 			JsonWriter.WriteAttribute("is_player");
 			JsonWriter.WriteBoolValue(GameServer()->IsClientPlayer(i));
@@ -2998,6 +3275,20 @@ void CServer::UpdateServerInfo(bool Resend)
 	if(m_RunServer == UNINITIALIZED)
 		return;
 
+	m_LastServerInfoUpdate = time_get();
+	m_ServerInfoPlayerCount = 0;
+	m_ServerInfoClientCount = 0;
+	for(int i = 0; i < MaxClients(); i++)
+	{
+		if(m_vClients[i].IncludedInServerInfo())
+		{
+			if(GameServer()->IsClientPlayer(i))
+				m_ServerInfoPlayerCount++;
+
+			m_ServerInfoClientCount++;
+		}
+	}
+
 	UpdateRegisterServerInfo();
 
 	for(int i = 0; i < 3; i++)
@@ -3005,13 +3296,13 @@ void CServer::UpdateServerInfo(bool Resend)
 			CacheServerInfo(&m_aServerInfoCache[i * 2 + j], i, j);
 
 	for(int i = 0; i < 2; i++)
-		CacheServerInfoSixup(&m_aSixupServerInfoCache[i], i, MAX_CLIENTS);
+		CacheServerInfoSixup(&m_aSixupServerInfoCache[i], i, MaxClients());
 
 	if(Resend)
 	{
 		for(int i = 0; i < MaxClients(); ++i)
 		{
-			if(m_aClients[i].m_State != CClient::STATE_EMPTY)
+			if(m_vClients[i].m_State != CClient::STATE_EMPTY)
 			{
 				if(!IsSixup(i))
 				{
@@ -3037,11 +3328,11 @@ int CServer::GetMaxClients(int ClientId) const
 	if(ClientId == SERVER_DEMO_CLIENT)
 		return MAX_CLIENTS;
 
-	if(m_aClients[ClientId].m_Sixup)
+	if(m_vClients[ClientId].m_Sixup)
 		return LEGACY_MAX_CLIENTS;
-	if(m_aClients[ClientId].m_DDNetVersion >= VERSION_DDNET_128_PLAYERS)
+	if(m_vClients[ClientId].m_DDNetVersion >= VERSION_DDNET_128_PLAYERS)
 		return MAX_CLIENTS;
-	if(m_aClients[ClientId].m_DDNetVersion >= VERSION_DDNET_OLD)
+	if(m_vClients[ClientId].m_DDNetVersion >= VERSION_DDNET_OLD)
 		return LEGACY_MAX_CLIENTS;
 	return VANILLA_MAX_CLIENTS;
 }
@@ -3052,9 +3343,13 @@ bool CServer::ClientSupportsServerMaxClients(int ClientId) const
 	if(ClientId == SERVER_DEMO_CLIENT)
 		return true;
 
-	// We can use `m_NetServer.MaxClients()` instead of `MAX_CLIENTS` here because it can't be changed ingame.
 	// The playermapping code currently relies on sixup (0.7) clients taking the route through playermapping.
-	return GetMaxClients(ClientId) >= m_NetServer.MaxClients() && !m_aClients[ClientId].m_Sixup;
+	return GetMaxClients(ClientId) >= m_NetServer.MaxClients() && !m_vClients[ClientId].m_Sixup;
+}
+
+bool CServer::CanUseClientIds(int ClientId) const
+{
+	return ClientId < 0 || HasManyClients() || ClientSupportsServerMaxClients(ClientId);
 }
 
 void CServer::PumpNetwork()
@@ -3068,6 +3363,13 @@ void CServer::PumpNetwork()
 	// packets (preinput broadcasts, timing/ping replies, ...) into one packet
 	// per recipient, flushed once all packets have been handled below.
 	m_NetServer.BeginFlushBatch();
+
+	if(m_NetServer.HasReceiver())
+	{
+		m_NetServer.HandleParallel(
+			m_WorkerThreads, [this](const CNetChunk &Chunk) { return CanHandleParallel(Chunk); },
+			[this](const CNetChunk &Chunk, int64_t RecvTime) { ProcessClientPacket(&Chunk, RecvTime); });
+	}
 
 	// Receive unconditionally, `net_udp_recv()` can hold packets that
 	// `net_socket_read_wait()` does not see.
@@ -3141,7 +3443,7 @@ void CServer::PumpNetwork()
 			}
 			else
 			{
-				if(m_aClients[Packet.m_ClientId].m_State == CClient::STATE_REDIRECTED)
+				if(m_vClients[Packet.m_ClientId].m_State == CClient::STATE_REDIRECTED)
 					continue;
 
 				int GameFlags = 0;
@@ -3154,7 +3456,7 @@ void CServer::PumpNetwork()
 					continue;
 				}
 
-				ProcessClientPacket(&Packet);
+				ProcessClientPacket(&Packet, m_NetServer.RecvTime());
 			}
 		}
 	}
@@ -3170,7 +3472,7 @@ void CServer::PumpNetwork()
 			{
 				Packet.m_Flags |= NET_CHUNKFLAG_VITAL;
 			}
-			ProcessClientPacket(&Packet);
+			ProcessClientPacket(&Packet, time_get());
 		}
 	}
 
@@ -3277,8 +3579,8 @@ int CServer::LoadMap(const char *pMapName)
 		m_apCurrentMapData[MAP_TYPE_SIXUP] = nullptr;
 	}
 
-	for(int i = 0; i < MAX_CLIENTS; i++)
-		m_aPrevStates[i] = m_aClients[i].m_State;
+	for(auto &Client : m_vClients)
+		Client.m_PrevState = Client.m_State;
 
 	return 1;
 }
@@ -3293,8 +3595,8 @@ void CServer::UpdateDebugDummies(bool ForceDisconnect)
 	{
 		const bool AddDummy = !ForceDisconnect && DummyIndex < g_Config.m_DbgDummies;
 		const int ClientId = MaxClients() - DummyIndex - 1;
-		CClient &Client = m_aClients[ClientId];
-		if(AddDummy && m_aClients[ClientId].m_State == CClient::STATE_EMPTY)
+		CClient &Client = m_vClients[ClientId];
+		if(AddDummy && m_vClients[ClientId].m_State == CClient::STATE_EMPTY)
 		{
 			NewClientCallback(ClientId, this, false);
 			Client.m_DebugDummy = true;
@@ -3324,7 +3626,7 @@ void CServer::UpdateDebugDummies(bool ForceDisconnect)
 			Client.m_GotDDNetVersionPacket = true;
 			Client.m_DDNetVersionSettled = true;
 			char aDummyName[MAX_NAME_LENGTH];
-			str_format(aDummyName, sizeof(aDummyName), "Debug dummy %d", DummyIndex + 1);
+			str_format(aDummyName, sizeof(aDummyName), "Debug tee %d", DummyIndex + 1);
 			SetClientName(ClientId, aDummyName);
 			GameServer()->OnClientEnter(ClientId);
 		}
@@ -3337,7 +3639,7 @@ void CServer::UpdateDebugDummies(bool ForceDisconnect)
 		{
 			CNetObj_PlayerInput Input = {0};
 			Input.m_Direction = (ClientId & 1) ? -1 : 1;
-			Client.m_aInputs[0].m_GameTick = Tick() + 1;
+			Client.m_aInputTicks[0] = Tick() + 1;
 			mem_copy(Client.m_aInputs[0].m_aData, &Input, std::min(sizeof(Input), sizeof(Client.m_aInputs[0].m_aData)));
 			Client.m_LatestInput = Client.m_aInputs[0];
 			Client.m_CurrentInput = 0;
@@ -3373,10 +3675,60 @@ void CServer::WritePortFile()
 	log_error("server", "Failed to write port file '%s'", pPortFile);
 }
 
+void CServer::HandleEarlyInputs()
+{
+	m_WorkerThreads.Run(MaxClients(), 64, [this](int First, int Last, int Thread) {
+		for(int ClientId = First; ClientId < Last; ClientId++)
+		{
+			m_vParallelInputs[ClientId] = false;
+			CClient &Client = m_vClients[ClientId];
+			if(Client.m_State != CClient::STATE_INGAME)
+				continue;
+			const int *pInputTick = std::find(std::begin(Client.m_aInputTicks), std::end(Client.m_aInputTicks), Tick() + 1);
+			Client.m_pTickInput = pInputTick == std::end(Client.m_aInputTicks) ? nullptr : Client.m_aInputs[pInputTick - std::begin(Client.m_aInputTicks)].m_aData;
+			m_vParallelInputs[ClientId] = HasManyClients() && !m_pAntibot->IsClientSupported(ClientId) && GameServer()->IsInputLocal(ClientId, Client.m_pTickInput);
+			if(m_vParallelInputs[ClientId])
+				GameServer()->OnClientPredictedEarlyInput(ClientId, Client.m_pTickInput);
+		}
+	});
+	for(int ClientId = 0; ClientId < MaxClients(); ClientId++)
+	{
+		if(!m_vParallelInputs[ClientId])
+		{
+			if(m_vClients[ClientId].m_State != CClient::STATE_INGAME)
+				continue;
+			GameServer()->OnClientPredictedEarlyInput(ClientId, m_vClients[ClientId].m_pTickInput);
+		}
+		GameServer()->OnClientInputApplied(ClientId);
+	}
+}
+
+void CServer::HandleInputs()
+{
+	m_WorkerThreads.Run(MaxClients(), 64, [this](int First, int Last, int Thread) {
+		for(int ClientId = First; ClientId < Last; ClientId++)
+		{
+			if(m_vParallelInputs[ClientId] && m_vClients[ClientId].m_State == CClient::STATE_INGAME)
+				GameServer()->OnClientPredictedInput(ClientId, m_vClients[ClientId].m_pTickInput);
+		}
+	});
+	for(int ClientId = 0; ClientId < MaxClients(); ClientId++)
+	{
+		if(!m_vParallelInputs[ClientId] && m_vClients[ClientId].m_State == CClient::STATE_INGAME)
+			GameServer()->OnClientPredictedInput(ClientId, m_vClients[ClientId].m_pTickInput);
+	}
+}
+
 int CServer::Run()
 {
 	if(m_RunServer == UNINITIALIZED)
 		m_RunServer = RUNNING;
+
+	InitClients(Config()->m_SvMaxClients);
+	if(HasManyClients())
+	{
+		m_WorkerThreads.Init(std::clamp(thread_num_cpus() - 2, 0, 16));
+	}
 
 	m_AuthManager.Init();
 
@@ -3387,7 +3739,7 @@ int CServer::Run()
 
 	{
 		int Size = GameServer()->PersistentClientDataSize();
-		for(auto &Client : m_aClients)
+		for(auto &Client : m_vClients)
 		{
 			Client.m_HasPersistentData = false;
 			Client.m_pPersistentData = malloc(Size);
@@ -3437,7 +3789,7 @@ int CServer::Run()
 	BindAddr.type = Config()->m_SvIpv4Only ? (NETTYPE_IPV4 | NETTYPE_WEBSOCKET_IPV4) : NETTYPE_ALL;
 
 	int Port = Config()->m_SvPort;
-	for(BindAddr.port = Port != 0 ? Port : 8303; !m_NetServer.Open(BindAddr, &m_ServerBan, Config()->m_SvMaxClients, Config()->m_SvMaxClientsPerIp); BindAddr.port++)
+	for(BindAddr.port = Port != 0 ? Port : 8303; !m_NetServer.Open(BindAddr, &m_ServerBan, MaxClients(), Config()->m_SvMaxClientsPerIp); BindAddr.port++)
 	{
 		if(Port != 0 || BindAddr.port >= 8310)
 		{
@@ -3445,6 +3797,8 @@ int CServer::Run()
 			return -1;
 		}
 	}
+	if(HasManyClients())
+		m_NetServer.StartReceiver();
 
 	if(Port == 0)
 		log_info("server", "using port %d", BindAddr.port);
@@ -3510,7 +3864,7 @@ int CServer::Run()
 		UpdateServerInfo(false);
 		while(m_RunServer < STOPPING)
 		{
-			if(NonActive)
+			if(NonActive || m_NetServer.HasReceiver())
 				PumpNetwork();
 
 			set_new_tick();
@@ -3522,36 +3876,37 @@ int CServer::Run()
 			if(m_MapReload || m_SameMapReload || m_CurrentGameTick >= MAX_TICK) // force reload to make sure the ticks stay within a valid range
 			{
 				const bool SameMapReload = m_SameMapReload;
+				m_WorkerThreads.FinishBackground();
 				// load map
 				if(LoadMap(Config()->m_SvMap))
 				{
 					// new map loaded
 
 					// ask the game for the data it wants to persist past a map change
-					for(int i = 0; i < MAX_CLIENTS; i++)
+					for(int i = 0; i < MaxClients(); i++)
 					{
-						if(m_aClients[i].IsKnownToGame())
+						if(m_vClients[i].IsKnownToGame())
 						{
-							m_aClients[i].m_HasPersistentData = GameServer()->OnClientDataPersist(i, m_aClients[i].m_pPersistentData);
+							m_vClients[i].m_HasPersistentData = GameServer()->OnClientDataPersist(i, m_vClients[i].m_pPersistentData);
 						}
 					}
 
 					UpdateDebugDummies(true);
 					GameServer()->OnShutdown(m_pPersistentData);
 
-					for(int ClientId = 0; ClientId < MAX_CLIENTS; ClientId++)
+					for(int ClientId = 0; ClientId < MaxClients(); ClientId++)
 					{
-						if(m_aClients[ClientId].m_State <= CClient::STATE_AUTH)
+						if(m_vClients[ClientId].m_State <= CClient::STATE_AUTH)
 							continue;
 
 						if(SameMapReload)
 							SendMapReload(ClientId);
 
 						SendMap(ClientId);
-						bool HasPersistentData = m_aClients[ClientId].m_HasPersistentData;
-						m_aClients[ClientId].Reset();
-						m_aClients[ClientId].m_HasPersistentData = HasPersistentData;
-						m_aClients[ClientId].m_State = CClient::STATE_CONNECTING;
+						bool HasPersistentData = m_vClients[ClientId].m_HasPersistentData;
+						m_vClients[ClientId].Reset();
+						m_vClients[ClientId].m_HasPersistentData = HasPersistentData;
+						m_vClients[ClientId].m_State = CClient::STATE_CONNECTING;
 					}
 
 					m_GameStartTime = time_get();
@@ -3561,9 +3916,9 @@ int CServer::Run()
 					GameServer()->OnInit(m_pPersistentData);
 					Console()->StoreCommands(false);
 
-					for(int ClientId = 0; ClientId < MAX_CLIENTS; ClientId++)
+					for(int ClientId = 0; ClientId < MaxClients(); ClientId++)
 					{
-						CClient &Client = m_aClients[ClientId];
+						CClient &Client = m_vClients[ClientId];
 						if(Client.m_State < CClient::STATE_PREAUTH)
 							continue;
 
@@ -3597,37 +3952,29 @@ int CServer::Run()
 				}
 			}
 
+			if(HasManyClients() && !NonActive)
+			{
+				const int64_t MaxDelay = TickStartTime(2) - TickStartTime(0);
+				const int64_t Delay = LastTime - TickStartTime(m_CurrentGameTick + 1);
+				if(Delay > MaxDelay)
+				{
+					m_GameStartTime += Delay - MaxDelay;
+					m_TotalDelay += Delay - MaxDelay;
+				}
+			}
+
 			while(LastTime > TickStartTime(m_CurrentGameTick + 1))
 			{
 				GameServer()->OnPreTickTeehistorian();
 				UpdateDebugDummies(false);
 
-				const CClient::CInput *apInput[MAX_CLIENTS] = {};
-				for(int ClientId = 0; ClientId < MAX_CLIENTS; ClientId++)
-				{
-					if(m_aClients[ClientId].m_State != CClient::STATE_INGAME)
-						continue;
-					for(const auto &Input : m_aClients[ClientId].m_aInputs)
-					{
-						if(Input.m_GameTick == Tick() + 1)
-						{
-							apInput[ClientId] = &Input;
-							break;
-						}
-					}
-					GameServer()->OnClientPredictedEarlyInput(ClientId, apInput[ClientId] == nullptr ? nullptr : apInput[ClientId]->m_aData);
-				}
+				HandleEarlyInputs();
 
 				m_CurrentGameTick++;
 				NewTicks++;
 
 				// apply new input
-				for(int ClientId = 0; ClientId < MAX_CLIENTS; ClientId++)
-				{
-					if(m_aClients[ClientId].m_State != CClient::STATE_INGAME)
-						continue;
-					GameServer()->OnClientPredictedInput(ClientId, apInput[ClientId] == nullptr ? nullptr : apInput[ClientId]->m_aData);
-				}
+				HandleInputs();
 
 				GameServer()->OnTick();
 				if(ErrorShutdown())
@@ -3641,9 +3988,12 @@ int CServer::Run()
 			{
 				DoSnapshot();
 
-				const int CommandSendingClientId = Tick() % MAX_CLIENTS;
-				UpdateClientRconCommands(CommandSendingClientId);
-				UpdateClientMaplistEntries(CommandSendingClientId);
+				for(int ClientId = Tick() % MAX_CLIENTS; ClientId < MaxClients(); ClientId += MAX_CLIENTS)
+				{
+					UpdateClientRconCommands(ClientId);
+					UpdateClientMaplistEntries(ClientId);
+				}
+				SendQueuedRconLines();
 
 				m_Fifo.Update();
 
@@ -3658,7 +4008,7 @@ int CServer::Run()
 				// master server stuff
 				m_pRegister->Update();
 
-				if(m_ServerInfoNeedsUpdate)
+				if(m_ServerInfoNeedsUpdate && (!HasManyClients() || m_ServerInfoNeedsResend || time_get() > m_LastServerInfoUpdate + time_freq()))
 				{
 					UpdateServerInfo(m_ServerInfoNeedsResend);
 				}
@@ -3668,23 +4018,23 @@ int CServer::Run()
 				// handle dnsbl
 				if(Config()->m_SvDnsbl)
 				{
-					for(int ClientId = 0; ClientId < MAX_CLIENTS; ClientId++)
+					for(int ClientId = 0; ClientId < MaxClients(); ClientId++)
 					{
-						if(m_aClients[ClientId].m_State == CClient::STATE_EMPTY)
+						if(m_vClients[ClientId].m_State == CClient::STATE_EMPTY)
 							continue;
 
-						if(m_aClients[ClientId].m_DnsblState == EDnsblState::NONE)
+						if(m_vClients[ClientId].m_DnsblState == EDnsblState::NONE)
 						{
 							// initiate dnsbl lookup
 							InitDnsbl(ClientId);
 						}
-						else if(m_aClients[ClientId].m_DnsblState == EDnsblState::PENDING &&
-							m_aClients[ClientId].m_pDnsblLookup->State() == IJob::STATE_DONE)
+						else if(m_vClients[ClientId].m_DnsblState == EDnsblState::PENDING &&
+							m_vClients[ClientId].m_pDnsblLookup->State() == IJob::STATE_DONE)
 						{
-							if(m_aClients[ClientId].m_pDnsblLookup->Result() != 0)
+							if(m_vClients[ClientId].m_pDnsblLookup->Result() != 0)
 							{
 								// entry not found -> whitelisted
-								m_aClients[ClientId].m_DnsblState = EDnsblState::WHITELISTED;
+								m_vClients[ClientId].m_DnsblState = EDnsblState::WHITELISTED;
 
 								str_format(aBuf, sizeof(aBuf), "ClientId=%d addr=<{%s}> secure=%s whitelisted", ClientId, ClientAddrString(ClientId, true), m_NetServer.HasSecurityToken(ClientId) ? "yes" : "no");
 								Console()->Print(IConsole::OUTPUT_LEVEL_STANDARD, "dnsbl", aBuf);
@@ -3692,7 +4042,7 @@ int CServer::Run()
 							else
 							{
 								// entry found -> blacklisted
-								m_aClients[ClientId].m_DnsblState = EDnsblState::BLACKLISTED;
+								m_vClients[ClientId].m_DnsblState = EDnsblState::BLACKLISTED;
 
 								str_format(aBuf, sizeof(aBuf), "ClientId=%d addr=<{%s}> secure=%s blacklisted", ClientId, ClientAddrString(ClientId, true), m_NetServer.HasSecurityToken(ClientId) ? "yes" : "no");
 								Console()->Print(IConsole::OUTPUT_LEVEL_STANDARD, "dnsbl", aBuf);
@@ -3705,11 +4055,11 @@ int CServer::Run()
 						}
 					}
 				}
-				for(int i = 0; i < MAX_CLIENTS; ++i)
+				for(int i = 0; i < MaxClients(); ++i)
 				{
-					if(m_aClients[i].m_State == CClient::STATE_REDIRECTED)
+					if(m_vClients[i].m_State == CClient::STATE_REDIRECTED)
 					{
-						if(time_get() > m_aClients[i].m_RedirectDropTime)
+						if(time_get() > m_vClients[i].m_RedirectDropTime)
 						{
 							m_NetServer.Drop(i, "redirected");
 						}
@@ -3719,9 +4069,10 @@ int CServer::Run()
 
 			if(!NonActive)
 				PumpNetwork();
+			SendRequestedMapData();
 
 			NonActive = true;
-			for(const auto &Client : m_aClients)
+			for(const auto &Client : m_vClients)
 			{
 				if(Client.m_State != CClient::STATE_EMPTY)
 				{
@@ -3729,6 +4080,7 @@ int CServer::Run()
 					break;
 				}
 			}
+			m_WorkerThreads.SetEnabled(!NonActive);
 
 			if(NonActive)
 			{
@@ -3757,7 +4109,7 @@ int CServer::Run()
 				!m_aDemoRecorder[RECORDER_MANUAL].IsRecording() &&
 				!m_aDemoRecorder[RECORDER_AUTO].IsRecording())
 			{
-				net_socket_read_wait(m_NetServer.Socket(), 1s);
+				m_NetServer.Wait(1s);
 			}
 			else
 			{
@@ -3765,7 +4117,7 @@ int CServer::Run()
 				LastTime = time_get();
 				const auto MicrosecondsToWait = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::nanoseconds(TickStartTime(m_CurrentGameTick + 1) - LastTime)) + 1us;
 				if(MicrosecondsToWait > 0us)
-					net_socket_read_wait(m_NetServer.Socket(), MicrosecondsToWait);
+					m_NetServer.Wait(MicrosecondsToWait);
 			}
 			if(IsInterrupted())
 			{
@@ -3783,10 +4135,11 @@ int CServer::Run()
 		log_info("server", "shutdown from game server (%s)", m_aErrorShutdownReason);
 		pDisconnectReason = m_aErrorShutdownReason;
 	}
+	m_WorkerThreads.FinishBackground();
 	// disconnect all clients on shutdown
-	for(int i = 0; i < MAX_CLIENTS; ++i)
+	for(int i = 0; i < MaxClients(); ++i)
 	{
-		if(m_aClients[i].m_State != CClient::STATE_EMPTY)
+		if(m_vClients[i].m_State != CClient::STATE_EMPTY)
 			m_NetServer.Drop(i, pDisconnectReason);
 	}
 
@@ -3828,26 +4181,26 @@ void CServer::ConStatus(IConsole::IResult *pResult, void *pUser)
 	CServer *pThis = static_cast<CServer *>(pUser);
 	const char *pName = pResult->NumArguments() == 1 ? pResult->GetString(0) : "";
 
-	for(int i = 0; i < MAX_CLIENTS; i++)
+	for(int i = 0; i < pThis->MaxClients(); i++)
 	{
-		if(pThis->m_aClients[i].m_State == CClient::STATE_EMPTY)
+		if(pThis->m_vClients[i].m_State == CClient::STATE_EMPTY)
 			continue;
 
-		if(!str_utf8_find_nocase(pThis->m_aClients[i].m_aName, pName))
+		if(!str_utf8_find_nocase(pThis->m_vClients[i].m_aName, pName))
 			continue;
 
-		if(pThis->m_aClients[i].IsKnownToGame())
+		if(pThis->m_vClients[i].IsKnownToGame())
 		{
 			char aDnsblStr[64];
 			aDnsblStr[0] = '\0';
 			if(pThis->Config()->m_SvDnsbl)
 			{
-				str_format(aDnsblStr, sizeof(aDnsblStr), " dnsbl=%s", DnsblStateStr(pThis->m_aClients[i].m_DnsblState));
+				str_format(aDnsblStr, sizeof(aDnsblStr), " dnsbl=%s", DnsblStateStr(pThis->m_vClients[i].m_DnsblState));
 			}
 
 			char aAuthStr[128];
 			aAuthStr[0] = '\0';
-			if(pThis->m_aClients[i].m_AuthKey >= 0)
+			if(pThis->m_vClients[i].m_AuthKey >= 0)
 			{
 				const char *pAuthStr = "";
 				const int AuthState = pThis->GetAuthedState(i);
@@ -3865,17 +4218,17 @@ void CServer::ConStatus(IConsole::IResult *pResult, void *pUser)
 					pAuthStr = "(Helper)";
 				}
 
-				str_format(aAuthStr, sizeof(aAuthStr), " key='%s' %s", pThis->m_AuthManager.KeyIdent(pThis->m_aClients[i].m_AuthKey), pAuthStr);
+				str_format(aAuthStr, sizeof(aAuthStr), " key='%s' %s", pThis->m_AuthManager.KeyIdent(pThis->m_vClients[i].m_AuthKey), pAuthStr);
 			}
 
 			const char *pClientPrefix = "";
-			if(pThis->m_aClients[i].m_Sixup)
+			if(pThis->m_vClients[i].m_Sixup)
 			{
 				pClientPrefix = "0.7:";
 			}
 			str_format(aBuf, sizeof(aBuf), "id=%d addr=<{%s}> name='%s' client=%s%d secure=%s flags=%d%s%s",
-				i, pThis->ClientAddrString(i, true), pThis->m_aClients[i].m_aName, pClientPrefix, pThis->m_aClients[i].m_DDNetVersion,
-				pThis->m_NetServer.HasSecurityToken(i) ? "yes" : "no", pThis->m_aClients[i].m_Flags, aDnsblStr, aAuthStr);
+				i, pThis->ClientAddrString(i, true), pThis->m_vClients[i].m_aName, pClientPrefix, pThis->m_vClients[i].m_DDNetVersion,
+				pThis->m_NetServer.HasSecurityToken(i) ? "yes" : "no", pThis->m_vClients[i].m_Flags, aDnsblStr, aAuthStr);
 		}
 		else
 		{
@@ -3906,7 +4259,7 @@ bool CServer::CanClientUseCommandCallback(int ClientId, const IConsole::ICommand
 bool CServer::CanClientUseCommand(int ClientId, const IConsole::ICommandInfo *pCommand) const
 {
 	// make sure we don't affect the wrong client, disallow id targeting commands when a moderator is using id translation
-	if(pCommand->TakesClientId() && !ClientSupportsServerMaxClients(ClientId))
+	if(pCommand->TakesClientId() && !CanUseClientIds(ClientId))
 		return false;
 	if(pCommand->Flags() & CFGFLAG_CHAT)
 		return true;
@@ -3923,7 +4276,7 @@ void CServer::AuthRemoveKey(int KeySlot)
 	LogoutKey(KeySlot, "key removal");
 
 	// Update indices.
-	for(auto &Client : m_aClients)
+	for(auto &Client : m_vClients)
 	{
 		if(Client.m_AuthKey == KeySlot)
 		{
@@ -4197,11 +4550,11 @@ void CServer::SaveDemo(int ClientId, float Time)
 	if(IsRecording(ClientId))
 	{
 		char aPlayerName[MAX_NAME_LENGTH];
-		str_copy(aPlayerName, m_aClients[ClientId].m_aName);
+		str_copy(aPlayerName, m_vClients[ClientId].m_aName);
 		str_sanitize_filename(aPlayerName);
 		char aNewFilename[IO_MAX_PATH_LENGTH];
 		str_format(aNewFilename, sizeof(aNewFilename), "demos/%s_%s_%05.2f.demo", GameServer()->Map()->BaseName(), aPlayerName, Time);
-		m_aDemoRecorder[ClientId].Stop(IDemoRecorder::EStopMode::KEEP_FILE, aNewFilename);
+		m_vClients[ClientId].m_pDemoRecorder->Stop(IDemoRecorder::EStopMode::KEEP_FILE, aNewFilename);
 	}
 }
 
@@ -4211,7 +4564,9 @@ void CServer::StartRecord(int ClientId)
 	{
 		char aFilename[IO_MAX_PATH_LENGTH];
 		str_format(aFilename, sizeof(aFilename), "demos/%s_%d_%d_tmp.demo", GameServer()->Map()->BaseName(), m_NetServer.Address().port, ClientId);
-		m_aDemoRecorder[ClientId].Start(
+		if(!m_vClients[ClientId].m_pDemoRecorder)
+			m_vClients[ClientId].m_pDemoRecorder = std::make_unique<CDemoRecorder>(&m_SnapshotDelta, true);
+		m_vClients[ClientId].m_pDemoRecorder->Start(
 			Storage(),
 			aFilename,
 			GameServer()->NetVersion(),
@@ -4231,23 +4586,24 @@ void CServer::StopRecord(int ClientId)
 {
 	if(IsRecording(ClientId))
 	{
-		m_aDemoRecorder[ClientId].Stop(IDemoRecorder::EStopMode::REMOVE_FILE);
+		m_vClients[ClientId].m_pDemoRecorder->Stop(IDemoRecorder::EStopMode::REMOVE_FILE);
 	}
 }
 
 bool CServer::IsRecording(int ClientId)
 {
-	return m_aDemoRecorder[ClientId].IsRecording();
+	return m_vClients[ClientId].IsRecording();
 }
 
 void CServer::StopDemos()
 {
-	for(int i = 0; i < NUM_RECORDERS; i++)
-	{
-		if(!m_aDemoRecorder[i].IsRecording())
-			continue;
+	for(int i = 0; i < MaxClients(); i++)
+		StopRecord(i);
 
-		m_aDemoRecorder[i].Stop(i < MAX_CLIENTS ? IDemoRecorder::EStopMode::REMOVE_FILE : IDemoRecorder::EStopMode::KEEP_FILE);
+	for(auto &Recorder : m_aDemoRecorder)
+	{
+		if(Recorder.IsRecording())
+			Recorder.Stop(IDemoRecorder::EStopMode::KEEP_FILE);
 	}
 }
 
@@ -4255,7 +4611,7 @@ void CServer::ConRecord(IConsole::IResult *pResult, void *pUser)
 {
 	CServer *pServer = (CServer *)pUser;
 
-	if(pServer->IsRecording(RECORDER_MANUAL))
+	if(pServer->m_aDemoRecorder[RECORDER_MANUAL].IsRecording())
 	{
 		pServer->Console()->Print(IConsole::OUTPUT_LEVEL_STANDARD, "demo_recorder", "Demo recorder already recording");
 		return;
@@ -4301,8 +4657,8 @@ void CServer::ConLogout(IConsole::IResult *pResult, void *pUser)
 {
 	CServer *pServer = (CServer *)pUser;
 
-	if(pServer->m_RconClientId >= 0 && pServer->m_RconClientId < MAX_CLIENTS &&
-		pServer->m_aClients[pServer->m_RconClientId].m_State != CServer::CClient::STATE_EMPTY)
+	if(pServer->m_RconClientId >= 0 && pServer->m_RconClientId < pServer->MaxClients() &&
+		pServer->m_vClients[pServer->m_RconClientId].m_State != CServer::CClient::STATE_EMPTY)
 	{
 		pServer->LogoutClient(pServer->m_RconClientId, "");
 	}
@@ -4312,17 +4668,17 @@ void CServer::ConShowIps(IConsole::IResult *pResult, void *pUser)
 {
 	CServer *pServer = (CServer *)pUser;
 
-	if(pServer->m_RconClientId >= 0 && pServer->m_RconClientId < MAX_CLIENTS &&
-		pServer->m_aClients[pServer->m_RconClientId].m_State != CServer::CClient::STATE_EMPTY)
+	if(pServer->m_RconClientId >= 0 && pServer->m_RconClientId < pServer->MaxClients() &&
+		pServer->m_vClients[pServer->m_RconClientId].m_State != CServer::CClient::STATE_EMPTY)
 	{
 		if(pResult->NumArguments())
 		{
-			pServer->m_aClients[pServer->m_RconClientId].m_ShowIps = pResult->GetInteger(0);
+			pServer->m_vClients[pServer->m_RconClientId].m_ShowIps = pResult->GetInteger(0);
 		}
 		else
 		{
 			char aStr[9];
-			str_format(aStr, sizeof(aStr), "Value: %d", pServer->m_aClients[pServer->m_RconClientId].m_ShowIps);
+			str_format(aStr, sizeof(aStr), "Value: %d", pServer->m_vClients[pServer->m_RconClientId].m_ShowIps);
 			pServer->Console()->Print(IConsole::OUTPUT_LEVEL_STANDARD, "server", aStr);
 		}
 	}
@@ -4332,17 +4688,17 @@ void CServer::ConHideAuthStatus(IConsole::IResult *pResult, void *pUser)
 {
 	CServer *pServer = (CServer *)pUser;
 
-	if(pServer->m_RconClientId >= 0 && pServer->m_RconClientId < MAX_CLIENTS &&
-		pServer->m_aClients[pServer->m_RconClientId].m_State != CServer::CClient::STATE_EMPTY)
+	if(pServer->m_RconClientId >= 0 && pServer->m_RconClientId < pServer->MaxClients() &&
+		pServer->m_vClients[pServer->m_RconClientId].m_State != CServer::CClient::STATE_EMPTY)
 	{
 		if(pResult->NumArguments())
 		{
-			pServer->m_aClients[pServer->m_RconClientId].m_AuthHidden = pResult->GetInteger(0);
+			pServer->m_vClients[pServer->m_RconClientId].m_AuthHidden = pResult->GetInteger(0);
 		}
 		else
 		{
 			char aStr[9];
-			str_format(aStr, sizeof(aStr), "Value: %d", pServer->m_aClients[pServer->m_RconClientId].m_AuthHidden);
+			str_format(aStr, sizeof(aStr), "Value: %d", pServer->m_vClients[pServer->m_RconClientId].m_AuthHidden);
 			pServer->Console()->Print(IConsole::OUTPUT_LEVEL_STANDARD, "server", aStr);
 		}
 	}
@@ -4352,17 +4708,17 @@ void CServer::ConForceHighBandwidthOnSpectate(IConsole::IResult *pResult, void *
 {
 	CServer *pServer = (CServer *)pUser;
 
-	if(pServer->m_RconClientId >= 0 && pServer->m_RconClientId < MAX_CLIENTS &&
-		pServer->m_aClients[pServer->m_RconClientId].m_State != CServer::CClient::STATE_EMPTY)
+	if(pServer->m_RconClientId >= 0 && pServer->m_RconClientId < pServer->MaxClients() &&
+		pServer->m_vClients[pServer->m_RconClientId].m_State != CServer::CClient::STATE_EMPTY)
 	{
 		if(pResult->NumArguments())
 		{
-			pServer->m_aClients[pServer->m_RconClientId].m_ForceHighBandwidthOnSpectate = pResult->GetInteger(0);
+			pServer->m_vClients[pServer->m_RconClientId].m_ForceHighBandwidthOnSpectate = pResult->GetInteger(0);
 		}
 		else
 		{
 			char aStr[9];
-			str_format(aStr, sizeof(aStr), "Value: %d", pServer->m_aClients[pServer->m_RconClientId].m_ForceHighBandwidthOnSpectate);
+			str_format(aStr, sizeof(aStr), "Value: %d", pServer->m_vClients[pServer->m_RconClientId].m_ForceHighBandwidthOnSpectate);
 			pServer->Console()->Print(IConsole::OUTPUT_LEVEL_STANDARD, "server", aStr);
 		}
 	}
@@ -4492,9 +4848,9 @@ void CServer::ConchainCommandAccessUpdate(IConsole::IResult *pResult, void *pUse
 		pfnCallback(pResult, pCallbackUserData);
 		if(pInfo && OldAccessLevel != pInfo->GetAccessLevel())
 		{
-			for(int i = 0; i < MAX_CLIENTS; ++i)
+			for(int i = 0; i < pThis->MaxClients(); ++i)
 			{
-				if(pThis->m_aClients[i].m_State == CServer::CClient::STATE_EMPTY)
+				if(pThis->m_vClients[i].m_State == CServer::CClient::STATE_EMPTY)
 					continue;
 				if(!pThis->IsRconAuthed(i))
 					continue;
@@ -4507,7 +4863,7 @@ void CServer::ConchainCommandAccessUpdate(IConsole::IResult *pResult, void *pUse
 				if(HadAccess == HasAccess)
 					continue;
 				// Command not sent yet. The sending will happen in alphabetical order with correctly updated permissions.
-				if(pThis->m_aClients[i].m_pRconCmdToSend && str_comp(pResult->GetString(0), pThis->m_aClients[i].m_pRconCmdToSend->Name()) >= 0)
+				if(pThis->m_vClients[i].m_pRconCmdToSend && str_comp(pResult->GetString(0), pThis->m_vClients[i].m_pRconCmdToSend->Name()) >= 0)
 					continue;
 
 				if(HasAccess)
@@ -4538,32 +4894,32 @@ void CServer::LogoutClient(int ClientId, const char *pReason)
 		SendMsg(&Msg, MSGFLAG_VITAL, ClientId);
 	}
 
-	m_aClients[ClientId].m_AuthTries = 0;
-	m_aClients[ClientId].m_pRconCmdToSend = nullptr;
-	m_aClients[ClientId].m_MaplistEntryToSend = CClient::MAPLIST_UNINITIALIZED;
+	m_vClients[ClientId].m_AuthTries = 0;
+	m_vClients[ClientId].m_pRconCmdToSend = nullptr;
+	m_vClients[ClientId].m_MaplistEntryToSend = CClient::MAPLIST_UNINITIALIZED;
 
 	if(*pReason)
 	{
 		char aBuf[64];
 		str_format(aBuf, sizeof(aBuf), "Logged out by %s.", pReason);
 		SendRconLine(ClientId, aBuf);
-		log_info("server", "ClientId=%d with key='%s' logged out by %s", ClientId, m_AuthManager.KeyIdent(m_aClients[ClientId].m_AuthKey), pReason);
+		log_info("server", "ClientId=%d with key='%s' logged out by %s", ClientId, m_AuthManager.KeyIdent(m_vClients[ClientId].m_AuthKey), pReason);
 	}
 	else
 	{
 		SendRconLine(ClientId, "Logout successful.");
-		log_info("server", "ClientId=%d with key='%s' logged out", ClientId, m_AuthManager.KeyIdent(m_aClients[ClientId].m_AuthKey));
+		log_info("server", "ClientId=%d with key='%s' logged out", ClientId, m_AuthManager.KeyIdent(m_vClients[ClientId].m_AuthKey));
 	}
 
-	m_aClients[ClientId].m_AuthKey = -1;
+	m_vClients[ClientId].m_AuthKey = -1;
 
 	GameServer()->OnSetAuthed(ClientId, nullptr);
 }
 
 void CServer::LogoutKey(int Key, const char *pReason)
 {
-	for(int i = 0; i < MAX_CLIENTS; i++)
-		if(m_aClients[i].m_AuthKey == Key)
+	for(int i = 0; i < MaxClients(); i++)
+		if(m_vClients[i].m_AuthKey == Key)
 			LogoutClient(i, pReason);
 }
 
@@ -4831,6 +5187,17 @@ void CServer::RegisterCommands()
 	Console()->SetCanUseCommandCallback(CanClientUseCommandCallback, this);
 }
 
+const CSnapshot *CServer::LastSnapshot(int ClientId) const
+{
+	const CSnapshotStorage::CHolder *pLast = m_vClients[ClientId].m_pSnapshots->m_pLast;
+	return pLast ? pLast->m_pSnap : CSnapshot::EmptySnapshot();
+}
+
+float CServer::SnapshotLoad(int ClientId) const
+{
+	return m_vSnapshotSizes[ClientId].load(std::memory_order_relaxed) / m_SnapshotSizeLimit;
+}
+
 std::optional<int> CServer::SnapNewId()
 {
 	return m_IdPool.NewId();
@@ -4843,7 +5210,12 @@ void CServer::SnapFreeId(int Id)
 
 bool CServer::SnapNewItem(int Type, int Id, const void *pData, int Size)
 {
-	return m_SnapshotBuilder.NewItem(Type, Id, pData, Size);
+	return ms_pSnapshotBuilder->NewItem(Type, Id, pData, Size);
+}
+
+int CServer::SnapItemType(int Type)
+{
+	return ms_pSnapshotBuilder->InternalType(Type);
 }
 
 void CServer::SnapSetStaticsize(int ItemType, int Size)
@@ -4967,7 +5339,7 @@ void CServer::InitMaplist()
 	std::sort(m_vMaplistEntries.begin(), m_vMaplistEntries.end());
 	log_info("server", "Found %d maps for maplist", (int)m_vMaplistEntries.size());
 
-	for(CClient &Client : m_aClients)
+	for(CClient &Client : m_vClients)
 	{
 		if(Client.m_State != CClient::STATE_INGAME)
 			continue;
@@ -4982,12 +5354,12 @@ void CServer::InitMaplist()
 
 int *CServer::GetIdMap(int ClientId)
 {
-	return m_aClients[ClientId].m_aIdMap;
+	return m_vClients[ClientId].m_aIdMap;
 }
 
 int *CServer::GetReverseIdMap(int ClientId)
 {
-	return m_aClients[ClientId].m_aReverseIdMap;
+	return HasManyClients() ? nullptr : m_vClients[ClientId].m_aReverseIdMap;
 }
 
 bool CServer::SetTimedOut(int ClientId, int OrigId)
@@ -5005,18 +5377,19 @@ bool CServer::SetTimedOut(int ClientId, int OrigId)
 
 	m_NetServer.ResumeOldConnection(ClientId, OrigId);
 
-	m_aClients[ClientId].m_Sixup = m_aClients[OrigId].m_Sixup;
+	m_vClients[ClientId].m_Sixup = m_vClients[OrigId].m_Sixup;
 	// This slot keeps playing with the resumed connection, which can use the other
 	// protocol version, so its snapshots must not be used as delta base anymore.
-	m_aClients[ClientId].m_Snapshots.PurgeAll();
-	m_aClients[ClientId].m_LastAckedSnapshot = -1;
-	m_aClients[ClientId].m_AuthKey = -1;
-	m_aClients[ClientId].m_Flags = m_aClients[OrigId].m_Flags;
-	m_aClients[ClientId].m_DDNetVersion = m_aClients[OrigId].m_DDNetVersion;
-	m_aClients[ClientId].m_GotDDNetVersionPacket = m_aClients[OrigId].m_GotDDNetVersionPacket;
-	m_aClients[ClientId].m_DDNetVersionSettled = m_aClients[OrigId].m_DDNetVersionSettled;
-	m_aClients[ClientId].m_DnsblState = m_aClients[OrigId].m_DnsblState;
-	m_aClients[ClientId].m_pDnsblLookup = m_aClients[OrigId].m_pDnsblLookup;
+	m_vClients[ClientId].m_pSnapshots = std::make_shared<CSnapshotStorage>();
+	m_vClients[ClientId].m_LastAckedSnapshot = -1;
+	m_vClients[ClientId].m_AuthKey = -1;
+	m_QueuedRconLines[ClientId] = std::move(m_QueuedRconLines[OrigId]);
+	m_vClients[ClientId].m_Flags = m_vClients[OrigId].m_Flags;
+	m_vClients[ClientId].m_DDNetVersion = m_vClients[OrigId].m_DDNetVersion;
+	m_vClients[ClientId].m_GotDDNetVersionPacket = m_vClients[OrigId].m_GotDDNetVersionPacket;
+	m_vClients[ClientId].m_DDNetVersionSettled = m_vClients[OrigId].m_DDNetVersionSettled;
+	m_vClients[ClientId].m_DnsblState = m_vClients[OrigId].m_DnsblState;
+	m_vClients[ClientId].m_pDnsblLookup = m_vClients[OrigId].m_pDnsblLookup;
 
 	DelClientCallback(OrigId, "Timeout Protection used", this);
 

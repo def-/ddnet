@@ -64,4 +64,13 @@ void thread_request_precise_wakeups();
  */
 void thread_detach(void *thread);
 
+/**
+ * Returns the number of CPUs that the calling thread is allowed to use.
+ *
+ * @ingroup Threads
+ *
+ * @return Number of CPUs, at least 1.
+ */
+int thread_num_cpus();
+
 #endif

@@ -22,7 +22,7 @@
 
 #include <algorithm>
 
-MACRO_ALLOC_POOL_ID_IMPL(CPlayer, MAX_CLIENTS)
+MACRO_ALLOC_POOL_ID_IMPL(CPlayer, SERVER_MAX_CLIENTS)
 
 IServer *CPlayer::Server() const { return m_pGameServer->Server(); }
 
@@ -44,6 +44,7 @@ CPlayer::~CPlayer()
 	delete m_pLastTarget;
 	delete m_pCharacter;
 	m_pCharacter = nullptr;
+	GameServer()->OnSpectatorIdChange(m_SpectatorId, SPEC_FREEVIEW);
 }
 
 void CPlayer::Reset()
@@ -75,7 +76,6 @@ void CPlayer::Reset()
 
 	m_DefEmote = EMOTE_NORMAL;
 	m_Afk = true;
-	m_LastWhisperTo = -1;
 	m_LastSetSpectatorMode = 0;
 	m_aTimeoutCode[0] = '\0';
 	delete m_pLastTarget;
@@ -145,7 +145,7 @@ void CPlayer::Reset()
 	m_NotEligibleForFinish = false;
 	m_EligibleForFinishCheck = 0;
 	m_VotedForPractice = false;
-	m_SwapTargetsClientId = -1;
+	GameServer()->m_aSwapTargets[m_ClientId] = -1;
 	m_BirthdayAnnounced = false;
 	m_RescueMode = RESCUEMODE_AUTO;
 
@@ -238,7 +238,7 @@ void CPlayer::Tick()
 
 		char aBuf[512];
 		str_format(aBuf, sizeof(aBuf), "'%s' would have timed out, but can use timeout protection now", Server()->ClientName(m_ClientId));
-		GameServer()->SendChat(-1, TEAM_ALL, aBuf);
+		GameServer()->SendChatAbout(m_ClientId, aBuf);
 		Server()->ResetNetErrorString(m_ClientId);
 	}
 
@@ -298,18 +298,46 @@ void CPlayer::Tick()
 	}
 }
 
+bool CPlayer::IsTickLocal() const
+{
+	if(m_ScoreQueryResult != nullptr || m_ScoreFinishResult != nullptr)
+		return false;
+	if((m_Moderating && m_Afk) || m_Halloween || Server()->GetNetErrorString(m_ClientId)[0])
+		return false;
+
+	if(!m_pCharacter)
+	{
+		if(m_Team != TEAM_SPECTATORS)
+			return false;
+	}
+	else if(!m_pCharacter->IsAlive() || m_ForcePauseTime || (m_Paused == PAUSE_SPEC && !m_pCharacter->IsPaused()))
+	{
+		return false;
+	}
+
+	const vec2 ViewPos = m_pCharacter && !m_Paused ? m_pCharacter->m_Pos : m_ViewPos;
+	return GameServer()->Collision()->IsTune(GameServer()->Collision()->GetMapIndex(ViewPos)) == m_TuneZone;
+}
+
 void CPlayer::PostTick()
 {
 	// update latency value
 	if(m_PlayerFlags & PLAYERFLAG_IN_MENU)
-		m_aCurLatency[m_ClientId] = GameServer()->m_apPlayers[m_ClientId]->m_Latency.m_Min;
+	{
+		int LatencyId = m_ClientId;
+		if(!Server()->HasManyClients() || Server()->Translate(LatencyId, m_ClientId))
+			m_aCurLatency[LatencyId] = m_Latency.m_Min;
+	}
 
 	if(m_PlayerFlags & PLAYERFLAG_SCOREBOARD)
 	{
 		for(int i = 0; i < MAX_CLIENTS; ++i)
 		{
-			if(GameServer()->m_apPlayers[i] && GameServer()->m_apPlayers[i]->GetTeam() != TEAM_SPECTATORS)
-				m_aCurLatency[i] = GameServer()->m_apPlayers[i]->m_Latency.m_Min;
+			int ClientId = i;
+			if(ClientId >= Server()->MaxClients() || (Server()->HasManyClients() && !Server()->ReverseTranslate(ClientId, m_ClientId)))
+				continue;
+			if(GameServer()->m_apPlayers[ClientId] && GameServer()->m_apPlayers[ClientId]->GetTeam() != TEAM_SPECTATORS)
+				m_aCurLatency[i] = GameServer()->m_apPlayers[ClientId]->m_Latency.m_Min;
 		}
 	}
 
@@ -325,19 +353,18 @@ void CPlayer::PostPostTick()
 	if(!Server()->ClientIngame(m_ClientId))
 		return;
 
-	if(!GameServer()->m_pController->IsGamePaused() && !m_pCharacter && m_Spawning && m_WeakHookSpawn)
+	if(!GameServer()->m_pController->IsGamePaused() && HasDelayedSpawn())
 		TryRespawn();
 }
 
-void CPlayer::Snap(int SnappingClient)
+bool CPlayer::IsCountedAsSpectator() const
 {
-	if(!Server()->ClientIngame(m_ClientId))
-		return;
+	return m_EnableSpectatorCount && !m_Afk && (m_Paused || m_Team == TEAM_SPECTATORS) &&
+	       !(Server()->IsRconAuthed(m_ClientId) && Server()->HasAuthHidden(m_ClientId));
+}
 
-	int TranslatedId = m_ClientId;
-	if(!Server()->Translate(TranslatedId, SnappingClient))
-		return;
-
+const CNetObj_ClientInfo &CPlayer::ClientInfo()
+{
 	if(!m_ClientInfoValid)
 	{
 		m_ClientInfoValid = true;
@@ -349,41 +376,76 @@ void CPlayer::Snap(int SnappingClient)
 		m_ClientInfo.m_ColorBody = m_TeeInfos.m_ColorBody;
 		m_ClientInfo.m_ColorFeet = m_TeeInfos.m_ColorFeet;
 	}
-	Server()->SnapNewItem(TranslatedId, m_ClientInfo);
+	return m_ClientInfo;
+}
 
-	int SnappingClientVersion = GameServer()->GetClientVersion(SnappingClient);
-	int Latency = SnappingClient == SERVER_DEMO_CLIENT ? m_Latency.m_Min : GameServer()->m_apPlayers[SnappingClient]->m_aCurLatency[m_ClientId];
-	int Score = GameServer()->m_pController->SnapPlayerScore(SnappingClient, this);
+CNetObj_PlayerInfo CPlayer::PlayerInfo(int SnappingClient)
+{
+	const int SnappingClientVersion = GameServer()->GetClientVersion(SnappingClient);
+	CNetObj_PlayerInfo PlayerInfo = {};
+	PlayerInfo.m_Score = GameServer()->m_pController->SnapPlayerScore(SnappingClient, this);
+	PlayerInfo.m_Local = (int)(m_ClientId == SnappingClient && (m_Paused != PAUSE_PAUSED || SnappingClientVersion >= VERSION_DDNET_OLD));
+	PlayerInfo.m_Team = m_Team;
+	if(SnappingClientVersion < VERSION_DDNET_INDEPENDENT_SPECTATORS_TEAM)
+	{
+		// In older versions the SPECTATORS TEAM was also used if the own player is in PAUSE_PAUSED or if any player is in PAUSE_SPEC.
+		PlayerInfo.m_Team = (m_Paused != PAUSE_PAUSED || m_ClientId != SnappingClient) && m_Paused < PAUSE_SPEC ? m_Team : TEAM_SPECTATORS;
+	}
+	return PlayerInfo;
+}
+
+void CPlayer::Snap(int SnappingClient)
+{
+	if(!Server()->ClientIngame(m_ClientId))
+		return;
+
+	int TranslatedId = m_ClientId;
+	if(!Server()->Translate(TranslatedId, SnappingClient))
+		return;
+
+	Server()->SnapNewItem(TranslatedId, ClientInfo());
+
+	int Latency = SnappingClient == SERVER_DEMO_CLIENT ? m_Latency.m_Min : GameServer()->m_apPlayers[SnappingClient]->m_aCurLatency[Server()->HasManyClients() ? TranslatedId : m_ClientId];
 
 	if(!Server()->IsSixup(SnappingClient))
 	{
-		CNetObj_PlayerInfo PlayerInfo = {};
-		PlayerInfo.m_Latency = Latency;
-		PlayerInfo.m_Score = Score;
-		PlayerInfo.m_Local = (int)(m_ClientId == SnappingClient && (m_Paused != PAUSE_PAUSED || SnappingClientVersion >= VERSION_DDNET_OLD));
-		PlayerInfo.m_ClientId = TranslatedId;
-		PlayerInfo.m_Team = m_Team;
-		if(SnappingClientVersion < VERSION_DDNET_INDEPENDENT_SPECTATORS_TEAM)
-		{
-			// In older versions the SPECTATORS TEAM was also used if the own player is in PAUSE_PAUSED or if any player is in PAUSE_SPEC.
-			PlayerInfo.m_Team = (m_Paused != PAUSE_PAUSED || m_ClientId != SnappingClient) && m_Paused < PAUSE_SPEC ? m_Team : TEAM_SPECTATORS;
-		}
-		Server()->SnapNewItem(TranslatedId, PlayerInfo);
+		CNetObj_PlayerInfo Info = PlayerInfo(SnappingClient);
+		Info.m_Latency = Latency;
+		Info.m_ClientId = TranslatedId;
+		Server()->SnapNewItem(TranslatedId, Info);
 	}
 	else
 	{
 		protocol7::CNetObj_PlayerInfo PlayerInfo = {};
 		PlayerInfo.m_PlayerFlags = PlayerFlags_SixToSeven(m_PlayerFlags);
-		if(SnappingClientVersion >= VERSION_DDRACE && (m_PlayerFlags & PLAYERFLAG_AIM))
+		if(GameServer()->GetClientVersion(SnappingClient) >= VERSION_DDRACE && (m_PlayerFlags & PLAYERFLAG_AIM))
 			PlayerInfo.m_PlayerFlags |= protocol7::PLAYERFLAG_AIM;
 		if(Server()->IsRconAuthed(m_ClientId) && ((SnappingClient >= 0 && Server()->IsRconAuthed(SnappingClient)) || !Server()->HasAuthHidden(m_ClientId)))
 			PlayerInfo.m_PlayerFlags |= protocol7::PLAYERFLAG_ADMIN;
-		PlayerInfo.m_Score = Score;
+		PlayerInfo.m_Score = GameServer()->m_pController->SnapPlayerScore(SnappingClient, this);
 		PlayerInfo.m_Latency = Latency;
 		Server()->SnapNewItem(TranslatedId, PlayerInfo);
 	}
 
-	if(m_ClientId == SnappingClient && (m_Team == TEAM_SPECTATORS || m_Paused))
+	if(m_ClientId == SnappingClient)
+		SnapSpectatorInfo(TranslatedId);
+
+	Server()->SnapNewItem(TranslatedId, DDNetPlayer(SnappingClient));
+
+	if(Server()->IsSixup(SnappingClient) && m_pCharacter && m_pCharacter->m_DDRaceState == ERaceState::STARTED &&
+		GameServer()->m_apPlayers[SnappingClient]->m_TimerType == TIMERTYPE_SIXUP)
+	{
+		protocol7::CNetObj_PlayerInfoRace RaceInfo = {};
+		RaceInfo.m_RaceStartTick = m_pCharacter->m_StartTime;
+		Server()->SnapNewItem(TranslatedId, RaceInfo);
+	}
+
+	SnapSpecChar(SnappingClient, TranslatedId);
+}
+
+void CPlayer::SnapSpectatorInfo(int TranslatedId)
+{
+	if(m_Team == TEAM_SPECTATORS || m_Paused)
 	{
 		int SpectatorId = m_SpectatorId;
 		if(SpectatorId >= 0 && !Server()->Translate(SpectatorId, m_ClientId))
@@ -391,7 +453,7 @@ void CPlayer::Snap(int SnappingClient)
 			SpectatorId = TranslatedId;
 		}
 
-		if(!Server()->IsSixup(SnappingClient))
+		if(!Server()->IsSixup(m_ClientId))
 		{
 			CNetObj_SpectatorInfo SpectatorInfo = {};
 			SpectatorInfo.m_SpectatorId = SpectatorId;
@@ -410,32 +472,32 @@ void CPlayer::Snap(int SnappingClient)
 		}
 	}
 
-	if(m_ClientId == SnappingClient)
+	// send extended spectator info even when playing, this allows demo to record camera settings for local player
+	const int SpectatingClient = ((m_Team != TEAM_SPECTATORS && !m_Paused) || !CheckClientId(m_SpectatorId)) ? m_ClientId : m_SpectatorId;
+	const CPlayer *pSpecPlayer = GameServer()->m_apPlayers[SpectatingClient];
+
+	if(pSpecPlayer)
 	{
-		// send extended spectator info even when playing, this allows demo to record camera settings for local player
-		const int SpectatingClient = ((m_Team != TEAM_SPECTATORS && !m_Paused) || m_SpectatorId < 0 || m_SpectatorId >= MAX_CLIENTS) ? m_ClientId : m_SpectatorId;
-		const CPlayer *pSpecPlayer = GameServer()->m_apPlayers[SpectatingClient];
+		CNetObj_DDNetSpectatorInfo DDNetSpectatorInfo = {};
+		DDNetSpectatorInfo.m_HasCameraInfo = pSpecPlayer->m_CameraInfo.m_HasCameraInfo;
+		DDNetSpectatorInfo.m_Zoom = pSpecPlayer->m_CameraInfo.m_Zoom * 1000.0f;
+		DDNetSpectatorInfo.m_Deadzone = pSpecPlayer->m_CameraInfo.m_Deadzone;
+		DDNetSpectatorInfo.m_FollowFactor = pSpecPlayer->m_CameraInfo.m_FollowFactor;
 
-		if(pSpecPlayer)
+		if(pSpecPlayer->m_EnableSpectatorCount && SpectatingClient == m_ClientId && m_Team != TEAM_SPECTATORS && !m_Paused)
 		{
-			CNetObj_DDNetSpectatorInfo DDNetSpectatorInfo = {};
-			DDNetSpectatorInfo.m_HasCameraInfo = pSpecPlayer->m_CameraInfo.m_HasCameraInfo;
-			DDNetSpectatorInfo.m_Zoom = pSpecPlayer->m_CameraInfo.m_Zoom * 1000.0f;
-			DDNetSpectatorInfo.m_Deadzone = pSpecPlayer->m_CameraInfo.m_Deadzone;
-			DDNetSpectatorInfo.m_FollowFactor = pSpecPlayer->m_CameraInfo.m_FollowFactor;
-
-			if(pSpecPlayer->m_EnableSpectatorCount && SpectatingClient == m_ClientId && SnappingClient != SERVER_DEMO_CLIENT && m_Team != TEAM_SPECTATORS && !m_Paused)
+			CNetObj_SpectatorCount SpectatorCountObj = {};
+			int SpectatorCount = 0;
+			if(Server()->HasManyClients())
 			{
-				CNetObj_SpectatorCount SpectatorCountObj = {};
-				int SpectatorCount = 0;
-				for(auto &pPlayer : GameServer()->m_apPlayers)
+				SpectatorCount = GameServer()->m_PlayerSnapCache.SpectatorCount(m_ClientId);
+			}
+			else
+			{
+				for(CPlayer *pPlayer : GameServer()->Players())
 				{
-					if(!pPlayer || !pPlayer->m_EnableSpectatorCount || pPlayer->m_ClientId == m_ClientId || pPlayer->m_Afk ||
-						(Server()->IsRconAuthed(pPlayer->m_ClientId) && Server()->HasAuthHidden(pPlayer->m_ClientId)) ||
-						!(pPlayer->m_Paused || pPlayer->m_Team == TEAM_SPECTATORS))
-					{
+					if(!pPlayer || pPlayer->m_ClientId == m_ClientId || !pPlayer->IsCountedAsSpectator())
 						continue;
-					}
 
 					if(pPlayer->m_SpectatorId == m_ClientId)
 					{
@@ -450,14 +512,18 @@ void CPlayer::Snap(int SnappingClient)
 							SpectatorCount++;
 					}
 				}
-				DDNetSpectatorInfo.m_SpectatorCount = SpectatorCount;
-				SpectatorCountObj.m_NumSpectators = SpectatorCount;
-				Server()->SnapNewItem(0, SpectatorCountObj);
 			}
-			Server()->SnapNewItem(m_ClientId, DDNetSpectatorInfo);
+			SpectatorCount = std::min(SpectatorCount, MAX_CLIENTS - 1);
+			DDNetSpectatorInfo.m_SpectatorCount = SpectatorCount;
+			SpectatorCountObj.m_NumSpectators = SpectatorCount;
+			Server()->SnapNewItem(0, SpectatorCountObj);
 		}
+		Server()->SnapNewItem(m_ClientId, DDNetSpectatorInfo);
 	}
+}
 
+CNetObj_DDNetPlayer CPlayer::DDNetPlayer(int SnappingClient)
+{
 	CNetObj_DDNetPlayer DDNetPlayer = {};
 	if((SnappingClient >= 0 && Server()->IsRconAuthed(SnappingClient)) || !Server()->HasAuthHidden(m_ClientId))
 		DDNetPlayer.m_AuthLevel = Server()->GetAuthedState(m_ClientId);
@@ -475,16 +541,11 @@ void CPlayer::Snap(int SnappingClient)
 	IGameController::CFinishTime PlayerTime = GameServer()->m_pController->SnapPlayerTime(SnappingClient, this);
 	DDNetPlayer.m_FinishTimeSeconds = PlayerTime.m_Seconds;
 	DDNetPlayer.m_FinishTimeMillis = PlayerTime.m_Milliseconds;
-	Server()->SnapNewItem(TranslatedId, DDNetPlayer);
+	return DDNetPlayer;
+}
 
-	if(Server()->IsSixup(SnappingClient) && m_pCharacter && m_pCharacter->m_DDRaceState == ERaceState::STARTED &&
-		GameServer()->m_apPlayers[SnappingClient]->m_TimerType == TIMERTYPE_SIXUP)
-	{
-		protocol7::CNetObj_PlayerInfoRace RaceInfo = {};
-		RaceInfo.m_RaceStartTick = m_pCharacter->m_StartTime;
-		Server()->SnapNewItem(TranslatedId, RaceInfo);
-	}
-
+void CPlayer::SnapSpecChar(int SnappingClient, int TranslatedId)
+{
 	bool ShowSpec = m_pCharacter && m_pCharacter->IsPaused() && m_pCharacter->CanSnapCharacter(SnappingClient);
 
 	if(SnappingClient != SERVER_DEMO_CLIENT)
@@ -548,6 +609,13 @@ void CPlayer::FakeSnap()
 		PlayerInfo.m_Score = FinishTime::NOT_FINISHED_TIMESCORE;
 		PlayerInfo.m_Team = TEAM_BLUE; // `TEAM_BLUE` to hide from ddrace scoreboards
 		Server()->SnapNewItem(SeeOthersId, PlayerInfo);
+
+		if(GetClientVersion() >= VERSION_DDNET_128_PLAYERS)
+		{
+			CNetObj_DDNetPlayer DDNetPlayer = {};
+			DDNetPlayer.m_FinishTimeSeconds = FinishTime::NOT_FINISHED_MILLIS;
+			Server()->SnapNewItem(SeeOthersId, DDNetPlayer);
+		}
 	}
 
 	// Empty fake player for chat messages from untranslated players
@@ -631,6 +699,9 @@ void CPlayer::OnDisconnect()
 	m_Moderating = false;
 }
 
+// Magic number when we can hope that client has successfully identified itself
+static constexpr int INPUTS_UNTIL_IDENTIFIED = 20;
+
 void CPlayer::OnPredictedInput(const CNetObj_PlayerInput *pNewInput)
 {
 	// skip the input if chat is active
@@ -644,9 +715,13 @@ void CPlayer::OnPredictedInput(const CNetObj_PlayerInput *pNewInput)
 	if(m_pCharacter && !m_Paused)
 		m_pCharacter->OnPredictedInput(pNewInput);
 
-	// Magic number when we can hope that client has successfully identified itself
-	if(m_NumInputs == 20 && g_Config.m_SvClientSuggestion[0] != '\0' && GetClientVersion() <= VERSION_DDNET_OLD)
+	if(m_NumInputs == INPUTS_UNTIL_IDENTIFIED && g_Config.m_SvClientSuggestion[0] != '\0' && GetClientVersion() <= VERSION_DDNET_OLD)
 		GameServer()->SendBroadcast(g_Config.m_SvClientSuggestion, m_ClientId);
+}
+
+bool CPlayer::IsInputLocal(const CNetObj_PlayerInput *pNewInput) const
+{
+	return m_NumInputs + 1 != INPUTS_UNTIL_IDENTIFIED && (m_pCharacter == nullptr || m_pCharacter->IsInputLocal(pNewInput));
 }
 
 void CPlayer::OnDirectInput(const CNetObj_PlayerInput *pNewInput)
@@ -752,17 +827,10 @@ void CPlayer::SetTeam(int Team, bool DoChatMsg)
 	Msg.m_Team = m_Team;
 	Msg.m_Silent = !DoChatMsg;
 	Msg.m_CooldownTick = m_LastSetTeam + Server()->TickSpeed() * g_Config.m_SvTeamChangeDelay;
-	Server()->SendPackMsg(&Msg, MSGFLAG_VITAL | MSGFLAG_NORECORD, -1);
+	GameServer()->SendToViewers(&Msg, MSGFLAG_VITAL | MSGFLAG_NORECORD, m_ClientId);
 
 	if(Team == TEAM_SPECTATORS)
-	{
-		// update spectator modes
-		for(auto &pPlayer : GameServer()->m_apPlayers)
-		{
-			if(pPlayer && pPlayer->m_SpectatorId == m_ClientId)
-				pPlayer->SetSpectatorId(SPEC_FREEVIEW);
-		}
-	}
+		GameServer()->StopSpectating(m_ClientId);
 
 	Server()->ExpireServerInfo();
 }
@@ -940,7 +1008,7 @@ int CPlayer::Pause(int State, bool Force)
 			if(g_Config.m_SvPauseMessages)
 			{
 				str_format(aBuf, sizeof(aBuf), (State > PAUSE_NONE) ? "'%s' speced" : "'%s' resumed", Server()->ClientName(m_ClientId));
-				GameServer()->SendChat(-1, TEAM_ALL, aBuf);
+				GameServer()->SendChatAbout(m_ClientId, aBuf);
 			}
 			break;
 		}
@@ -975,7 +1043,7 @@ int CPlayer::ForcePause(int Time)
 	{
 		char aBuf[128];
 		str_format(aBuf, sizeof(aBuf), "'%s' was force-paused for %ds", Server()->ClientName(m_ClientId), Time);
-		GameServer()->SendChat(-1, TEAM_ALL, aBuf);
+		GameServer()->SendChatAbout(m_ClientId, aBuf);
 	}
 
 	return Pause(PAUSE_SPEC, true);
@@ -1002,6 +1070,7 @@ void CPlayer::SpectatePlayerName(const char *pName)
 
 void CPlayer::SetSpectatorId(int Id)
 {
+	GameServer()->OnSpectatorIdChange(m_SpectatorId, Id);
 	m_SpectatorId = Id;
 	GameServer()->m_PlayerMapping.ResetSeeOthers(m_ClientId);
 }
@@ -1033,7 +1102,7 @@ void CPlayer::ProcessScoreResult(CScorePlayerResult &Result)
 				if(PrimaryMessage && GameServer()->ProcessSpamProtection(m_ClientId))
 					break;
 
-				GameServer()->SendChat(-1, TEAM_ALL, aMessage, -1);
+				GameServer()->SendChatAbout(m_ClientId, aMessage);
 				PrimaryMessage = false;
 			}
 			break;
@@ -1085,7 +1154,7 @@ void CPlayer::ProcessScoreResult(CScorePlayerResult &Result)
 				str_format(aBuf, sizeof(aBuf),
 					"Happy DDNet birthday to %s for finishing their first map %d year%s ago!",
 					Server()->ClientName(m_ClientId), Birthday, Birthday > 1 ? "s" : "");
-				GameServer()->SendChat(-1, TEAM_ALL, aBuf, m_ClientId);
+				GameServer()->SendChatAbout(m_ClientId, aBuf, m_ClientId);
 				str_format(aBuf, sizeof(aBuf),
 					"Happy DDNet birthday, %s!\nYou have finished your first map exactly %d year%s ago!",
 					Server()->ClientName(m_ClientId), Birthday, Birthday > 1 ? "s" : "");
@@ -1130,6 +1199,7 @@ void CPlayer::UpdateNetworkClipRadius()
 	if(!m_CameraInfo.m_HasCameraInfo || !pChr || m_Paused)
 	{
 		m_NetworkClipRadius = m_ShowDistance;
+		LimitNetworkClipRadius();
 		return;
 	}
 
@@ -1145,6 +1215,13 @@ void CPlayer::UpdateNetworkClipRadius()
 	// the playermapping algorithm depends on the NetworkClipped function to determine when to add a new tee.
 	const float Border = 32.f * 10.f;
 	m_NetworkClipRadius = m_ShowDistance / 2.f + vec2(Border + DyncamOffset, Border + DyncamOffset);
+	LimitNetworkClipRadius();
+}
+
+void CPlayer::LimitNetworkClipRadius()
+{
+	if(Server()->HasManyClients())
+		m_NetworkClipRadius = vec2(std::clamp(m_NetworkClipRadius.x, 0.0f, MAX_CLIP_RADIUS.x), std::clamp(m_NetworkClipRadius.y, 0.0f, MAX_CLIP_RADIUS.y));
 }
 
 void CPlayer::CCameraInfo::Write(const CNetMsg_Cl_CameraInfo *Msg)

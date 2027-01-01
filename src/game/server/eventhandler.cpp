@@ -4,9 +4,13 @@
 
 #include "entity.h"
 #include "gamecontext.h"
+#include "player.h"
 
 #include <base/mem.h>
 #include <base/vmath.h>
+
+#include <algorithm>
+#include <span>
 
 //////////////////////////////////////////////////
 // Event handler
@@ -14,81 +18,109 @@
 CEventHandler::CEventHandler()
 {
 	m_pGameServer = nullptr;
-	Clear();
 }
 
 void CEventHandler::SetGameServer(CGameContext *pGameServer)
 {
 	m_pGameServer = pGameServer;
+	const int MaxClients = GameServer()->Server()->MaxClients();
+	m_KeepEvents = MaxClients > MAX_CLIENTS;
+	m_vLastSnap.assign(MaxClients + 1, 0);
+	m_MaxEvents = std::max<int>(MAX_EVENTS, MaxClients);
+	m_vEvents.reserve(m_MaxEvents);
 }
 
-void *CEventHandler::Create(int Type, int Size, CClientMask Mask)
+void *CEventHandler::Create(int Type, int Size, const CEventMask &Mask)
 {
-	if(m_NumEvents == MAX_EVENTS)
-		return nullptr;
-	if(m_CurrentOffset + Size >= MAX_DATASIZE)
+	if(m_vEvents.size() == m_MaxEvents)
 		return nullptr;
 
-	void *p = &m_aData[m_CurrentOffset];
-	m_aOffsets[m_NumEvents] = m_CurrentOffset;
-	m_aTypes[m_NumEvents] = Type;
-	m_aSizes[m_NumEvents] = Size;
-	m_aClientMasks[m_NumEvents] = Mask;
-	m_CurrentOffset += Size;
-	m_NumEvents++;
-	return p;
+	CEvent &Event = m_vEvents.emplace_back();
+	Event.m_Type = Type;
+	Event.m_Size = Size;
+	Event.m_Mask = Mask;
+	Event.m_Mask.Resolve(GameServer());
+	return Event.m_aData;
 }
 
 void CEventHandler::Clear()
 {
-	m_NumEvents = 0;
-	m_CurrentOffset = 0;
+	if(m_KeepEvents)
+	{
+		m_vEvents.erase(m_vEvents.begin(), m_vEvents.begin() + m_NumOldEvents);
+		m_NumOldEvents = m_vEvents.size();
+		m_NumSnaps++;
+		return;
+	}
+	m_vEvents.clear();
+}
+
+void CEventHandler::PreSnap()
+{
+	m_ViewGrid.Clear(m_vEvents.size());
+	for(size_t i = 0; i < m_vEvents.size(); i++)
+	{
+		const CNetEvent_Common *pCommon = (const CNetEvent_Common *)m_vEvents[i].m_aData;
+		m_ViewGrid.Add(vec2(pCommon->m_X, pCommon->m_Y), i, m_vEvents[i].m_Mask.Layer(GameServer()));
+	}
+	m_ViewGrid.Build();
 }
 
 void CEventHandler::Snap(int SnappingClient)
 {
-	for(int i = 0; i < m_NumEvents; i++)
+	int &LastSnap = m_vLastSnap[SnappingClient + 1];
+	const size_t First = LastSnap == m_NumSnaps - 1 ? m_NumOldEvents : 0;
+	LastSnap = m_NumSnaps;
+
+	if(m_KeepEvents && SnappingClient != SERVER_DEMO_CLIENT)
 	{
-		if(SnappingClient == SERVER_DEMO_CLIENT || m_aClientMasks[i].test(SnappingClient))
-		{
-			CNetEvent_Common *pEvent = (CNetEvent_Common *)&m_aData[m_aOffsets[i]];
-			if(!NetworkClipped(GameServer(), SnappingClient, vec2(pEvent->m_X, pEvent->m_Y)))
-			{
-				int Type = m_aTypes[i];
-				int Size = m_aSizes[i];
-				const char *pData = &m_aData[m_aOffsets[i]];
-				if(GameServer()->Server()->IsSixup(SnappingClient))
-					EventToSixup(&Type, &Size, &pData);
-
-				const auto &&SnapEvent = [&]() {
-					GameServer()->Server()->SnapNewItem(Type, i, pData, Size);
-				};
-				const auto &&SnapTranslateEvent = [&](int *pClientId) {
-					int ClientId = *pClientId; // Save real Id
-					if(GameServer()->Server()->Translate(*pClientId, SnappingClient))
-					{
-						SnapEvent();
-						*pClientId = ClientId; // Reset Id for others
-					}
-				};
-
-				if(Type == NETEVENTTYPE_DEATH)
-				{
-					CNetEvent_Death *pDeath = (CNetEvent_Death *)pData;
-					SnapTranslateEvent(&pDeath->m_ClientId);
-				}
-				else
-				{
-					SnapEvent();
-				}
-			}
-		}
+		const vec2 ViewPos = GameServer()->m_apPlayers[SnappingClient]->m_ViewPos;
+		const vec2 Radius = GameServer()->m_PlayerSnapCache.DetailRadius(SnappingClient);
+		CClosestItems Closest(GameServer()->m_PlayerSnapCache.MaxNewEntities(SnappingClient));
+		int aLayers[CInteractions::MAX_VISIBLE_LAYERS];
+		const size_t NumLayers = CInteractions::VisibleLayers(GameServer(), SnappingClient, aLayers);
+		m_ViewGrid.FindClosest(ViewPos, Radius, std::span(aLayers, NumLayers), Closest, [&](int Index) { return (size_t)Index >= First && IsVisible(Index, SnappingClient); });
+		for(const CClosestItems::CItem &Item : Closest.Items())
+			SnapEvent(Item.m_Index, SnappingClient);
+		return;
 	}
+
+	for(size_t i = First; i < m_vEvents.size(); i++)
+	{
+		if(IsVisible(i, SnappingClient))
+			SnapEvent(i, SnappingClient);
+	}
+}
+
+bool CEventHandler::IsVisible(size_t Index, int SnappingClient) const
+{
+	const CEvent &Event = m_vEvents[Index];
+	const CNetEvent_Common *pCommon = (const CNetEvent_Common *)Event.m_aData;
+	return !NetworkClipped(GameServer(), SnappingClient, vec2(pCommon->m_X, pCommon->m_Y)) &&
+	       (SnappingClient == SERVER_DEMO_CLIENT || Event.m_Mask.Test(GameServer(), SnappingClient));
+}
+
+void CEventHandler::SnapEvent(size_t Index, int SnappingClient)
+{
+	const CEvent &Event = m_vEvents[Index];
+	int Type = Event.m_Type;
+	int Size = Event.m_Size;
+	int aData[MAX_EVENT_SIZE / sizeof(int)];
+	mem_copy(aData, Event.m_aData, sizeof(aData));
+	const char *pData = (const char *)aData;
+
+	if(GameServer()->Server()->IsSixup(SnappingClient))
+		EventToSixup(&Type, &Size, &pData);
+
+	if(Type == NETEVENTTYPE_DEATH && !GameServer()->Server()->Translate(((CNetEvent_Death *)aData)->m_ClientId, SnappingClient))
+		return;
+
+	GameServer()->Server()->SnapNewItem(Type, Index, pData, Size);
 }
 
 void CEventHandler::EventToSixup(int *pType, int *pSize, const char **ppData)
 {
-	static char s_aEventStore[128];
+	static thread_local char s_aEventStore[128];
 	if(*pType == NETEVENTTYPE_DAMAGEIND)
 	{
 		const CNetEvent_DamageInd *pEvent = (const CNetEvent_DamageInd *)(*ppData);

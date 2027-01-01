@@ -22,12 +22,16 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <optional>
 #include <type_traits>
 
+class CSnapshot;
+class CSnapshotDeltaWriter;
 struct CAntibotRoundData;
 class IMap;
 class CRconRole;
+class CWorkerThreads;
 
 // When recording a demo on the server, the ClientId -1 is used
 enum
@@ -60,8 +64,9 @@ public:
 
 	virtual int Port() const = 0;
 	virtual int MaxClients() const = 0;
+	bool HasManyClients() const { return MaxClients() > MAX_CLIENTS; }
 	virtual int ClientCount() const = 0;
-	virtual int DistinctClientCount() const = 0;
+	virtual bool HasDistinctClients() const = 0;
 	virtual const char *ClientName(int ClientId) const = 0;
 	virtual const char *ClientClan(int ClientId) const = 0;
 	virtual int ClientCountry(int ClientId) const = 0;
@@ -70,6 +75,7 @@ public:
 	virtual bool GetClientInfo(int ClientId, CClientInfo *pInfo) const = 0;
 	virtual void SetClientDDNetVersion(int ClientId, int DDNetVersion) = 0;
 	virtual const NETADDR *ClientAddr(int ClientId) const = 0;
+	virtual std::vector<int> ClientsWithSameAddr(int ClientId) const = 0;
 	virtual const std::array<char, NETADDR_MAXSTRSIZE> &ClientAddrStringImpl(int ClientId, bool IncludePort) const = 0;
 	const char *ClientAddrString(int ClientId, bool IncludePort) const { return ClientAddrStringImpl(ClientId, IncludePort).data(); }
 
@@ -93,6 +99,13 @@ public:
 		int Result = 0;
 		if(ClientId == -1)
 		{
+			if(HasManyClients())
+			{
+				if(!(Flags & MSGFLAG_NORECORD))
+					Result = SendPackMsgTranslate(pMsg, Flags | MSGFLAG_NOSEND, SERVER_DEMO_CLIENT);
+				if(Flags & MSGFLAG_NOSEND)
+					return Result;
+			}
 			for(int i = 0; i < MaxClients(); i++)
 				if(ClientIngame(i))
 					Result = SendPackMsgTranslate(pMsg, Flags, i);
@@ -164,10 +177,14 @@ public:
 				// with noname and sending a whisper to ourselves show our own client id as targetid because otherwise it would be two times id 63 with same text which gets shown twice the same msg
 				if(MsgCopy.m_Mode == WhisperSend && *pId == ClientId)
 					Translate(*pId, ClientId);
+				else if(MsgCopy.m_Mode == protocol7::CHAT_ALL && HasManyClients())
+					*pId = -1;
 				else
 					*pId = GetMaxClients(ClientId) - 1;
 			}
 		}
+		else if(!Translate(*pId, ClientId))
+			return 0;
 
 		if(IsSixup(ClientId))
 		{
@@ -270,7 +287,7 @@ public:
 	template<class T>
 	int SendPackMsgOne(const T *pMsg, int Flags, int ClientId)
 	{
-		dbg_assert(ClientId != -1, "SendPackMsgOne called with -1");
+		dbg_assert(ClientId != -1 || Flags & MSGFLAG_NOSEND, "SendPackMsgOne called with -1");
 		CMsgPacker Packer(T::ms_MsgId, false, protocol7::is_sixup<T>::value);
 
 		if(pMsg->Pack(&Packer))
@@ -280,17 +297,16 @@ public:
 
 	bool Translate(int &Target, int ClientId)
 	{
-		// console and server demo pseudo clients operate on untranslated ids (SERVER_DEMO_CLIENT == IConsole::CLIENT_ID_UNSPECIFIED)
 		if(ClientId == SERVER_DEMO_CLIENT || ClientId == IConsole::CLIENT_ID_GAME || ClientId == IConsole::CLIENT_ID_NO_GAME)
-			return true;
+			return Target < MAX_CLIENTS;
 		if(ClientSupportsServerMaxClients(ClientId))
 			return true;
-		if(Target < 0 || Target >= MAX_CLIENTS)
+		if(Target < 0)
 			return false;
-		int *pMap = GetReverseIdMap(ClientId);
-		if(pMap[Target] == -1)
+		const int MapId = IdInMap(Target, ClientId);
+		if(MapId == -1)
 			return false;
-		Target = pMap[Target];
+		Target = MapId;
 		return true;
 	}
 
@@ -318,9 +334,13 @@ public:
 	virtual void SetClientScore(int ClientId, std::optional<int> Score) = 0;
 	virtual void SetClientFlags(int ClientId, int Flags) = 0;
 
+	virtual const CSnapshot *LastSnapshot(int ClientId) const = 0;
+	virtual float SnapshotLoad(int ClientId) const = 0;
+
 	virtual std::optional<int> SnapNewId() = 0;
 	virtual void SnapFreeId(int Id) = 0;
 	virtual bool SnapNewItem(int Type, int Id, const void *pData, int Size) = 0;
+	virtual int SnapItemType(int Type) = 0;
 
 	template<typename T>
 	bool SnapNewItem(int Id, const T &Data)
@@ -361,6 +381,16 @@ public:
 
 	virtual int *GetIdMap(int ClientId) = 0;
 	virtual int *GetReverseIdMap(int ClientId) = 0;
+	int IdInMap(int PlayerId, int ClientId)
+	{
+		const int *pReverseMap = GetReverseIdMap(ClientId);
+		if(pReverseMap)
+			return pReverseMap[PlayerId];
+		const int *pMap = GetIdMap(ClientId);
+		const int *pMapped = std::find(pMap, pMap + MAX_CLIENTS, PlayerId);
+		return pMapped == pMap + MAX_CLIENTS ? -1 : pMapped - pMap;
+	}
+	virtual CWorkerThreads *WorkerThreads() = 0;
 
 	virtual bool DnsblWhite(int ClientId) = 0;
 	virtual bool DnsblPending(int ClientId) = 0;
@@ -384,6 +414,39 @@ public:
 	virtual bool ClientSupportsServerMaxClients(int ClientId) const = 0;
 };
 
+class CSnapPlayers
+{
+public:
+	static constexpr int MAX_TICKS = SERVER_TICK_SPEED * 3 / 2;
+
+	class CCharacter
+	{
+	public:
+		uint16_t m_ClientId;
+		uint8_t m_MapId;
+		uint8_t m_StrongWeakId;
+		int16_t m_HookedPlayer;
+		int16_t m_Health;
+		int16_t m_Armor;
+		int16_t m_AmmoCount;
+		int m_CharacterTick;
+		int m_DDNetCharacterTick;
+		unsigned m_CharacterCrc;
+		unsigned m_DDNetCharacterCrc;
+	};
+
+	int m_Tick;
+	unsigned m_Crc;
+	int m_aItems[MAX_CLIENTS];
+	int16_t m_aLatencies[MAX_CLIENTS];
+	int m_NumCharacters;
+	CCharacter m_aCharacters[MAX_CLIENTS];
+
+	int NumItems() const { return 3 * MAX_CLIENTS + 2 * m_NumCharacters; }
+	int ItemsSize() const { return 128 * MAX_CLIENTS + 160 * m_NumCharacters; }
+	size_t Size() const { return offsetof(CSnapPlayers, m_aCharacters) + m_NumCharacters * sizeof(CCharacter); }
+};
+
 class IGameServer : public IInterface
 {
 	MACRO_INTERFACE("gameserver")
@@ -400,6 +463,12 @@ public:
 	virtual void OnShutdown(void *pPersistentData) = 0;
 
 	virtual void OnTick() = 0;
+
+	virtual void OnPreSnap() = 0;
+
+	virtual bool SnapPlayers(int ClientId, bool RecordingDemo, CSnapPlayers *pPlayers) = 0;
+	virtual void FinishSnapPlayers(int ClientId, const CSnapPlayers *pLast, CSnapPlayers *pPlayers) = 0;
+	virtual void SnapPlayersDelta(const CSnapPlayers *pFrom, const CSnapPlayers *pTo, bool Deleted, CSnapshotDeltaWriter *pWriter) = 0;
 
 	// Snap for a specific client.
 	//
@@ -440,6 +509,8 @@ public:
 	virtual void OnClientDirectInput(int ClientId, const void *pInput) = 0;
 	virtual void OnClientPredictedInput(int ClientId, const void *pInput) = 0;
 	virtual void OnClientPredictedEarlyInput(int ClientId, const void *pInput) = 0;
+	virtual bool IsInputLocal(int ClientId, const void *pInput) const = 0;
+	virtual void OnClientInputApplied(int ClientId) = 0;
 
 	virtual void PreInputClients(int ClientId, bool *pClients) = 0;
 
@@ -466,6 +537,7 @@ public:
 
 	virtual void OnClientRejoin(int ClientId) = 0;
 	virtual void ReinitPlayerMap(int ClientId, bool Timeout) = 0;
+	virtual void ClearPlayerMap(int ClientId) = 0;
 	virtual void OnSetAuthed(int ClientId, CRconRole *pRole) = 0;
 	virtual bool PlayerExists(int ClientId) const = 0;
 

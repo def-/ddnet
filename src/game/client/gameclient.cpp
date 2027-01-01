@@ -584,7 +584,7 @@ void CGameClient::OnConnected()
 	m_Menus.RenderLoading(pConnectCaption, pLoadMapContent, 0);
 	m_Layers.Init(Map(), false, true);
 	m_Collision.Init(Layers());
-	m_GameWorld.m_Core.InitSwitchers(m_Collision.m_HighestSwitchNumber);
+	m_GameWorld.m_Core.InitSwitchers(m_Collision.m_HighestSwitchNumber, NUM_DDRACE_TEAMS);
 	m_GameWorld.m_PredictedEvents.clear();
 	m_RaceHelper.Init(this);
 
@@ -681,7 +681,7 @@ void CGameClient::OnReset()
 	m_ReceivedDDNetPlayerFinishTimes = false;
 	m_ReceivedDDNetPlayerFinishTimesMillis = false;
 
-	m_Teams.Reset();
+	m_Teams.Reset(MAX_CLIENTS);
 	m_GameWorld.Clear();
 	m_GameWorld.m_WorldConfig.m_InfiniteAmmo = true;
 	m_PredictedWorld.CopyWorld(&m_GameWorld);
@@ -2044,13 +2044,13 @@ void CGameClient::OnNewSnapshot(bool DummySwapped)
 				int HighestSwitchNumber = std::clamp(std::max(pSwitchStateData->m_HighestSwitchNumber, Collision()->m_HighestSwitchNumber), 0, 255);
 				if(HighestSwitchNumber != std::max(0, (int)Switchers().size() - 1))
 				{
-					m_GameWorld.m_Core.InitSwitchers(HighestSwitchNumber);
+					m_GameWorld.m_Core.InitSwitchers(HighestSwitchNumber, NUM_DDRACE_TEAMS);
 					Collision()->m_HighestSwitchNumber = HighestSwitchNumber;
 				}
 
 				for(int j = 0; j < (int)Switchers().size(); j++)
 				{
-					Switchers()[j].m_aStatus[Team] = (pSwitchStateData->m_aStatus[j / 32] >> (j % 32)) & 1;
+					Switchers()[j].m_vStatus[Team] = (pSwitchStateData->m_aStatus[j / 32] >> (j % 32)) & 1;
 				}
 
 				if(Item.m_DataSize >= 68)
@@ -2062,7 +2062,7 @@ void CGameClient::OnNewSnapshot(bool DummySwapped)
 						int EndTick = pSwitchStateData->m_aEndTicks[j];
 						if(EndTick > 0 && SwitchNumber >= 0 && SwitchNumber < (int)Switchers().size())
 						{
-							Switchers()[SwitchNumber].m_aEndTick[Team] = EndTick;
+							Switchers()[SwitchNumber].m_vEndTick[Team] = EndTick;
 						}
 					}
 				}
@@ -2070,10 +2070,10 @@ void CGameClient::OnNewSnapshot(bool DummySwapped)
 				// update switch types
 				for(auto &Switcher : Switchers())
 				{
-					if(Switcher.m_aStatus[Team])
-						Switcher.m_aType[Team] = Switcher.m_aEndTick[Team] ? TILE_SWITCHTIMEDOPEN : TILE_SWITCHOPEN;
+					if(Switcher.m_vStatus[Team])
+						Switcher.m_vType[Team] = Switcher.m_vEndTick[Team] ? TILE_SWITCHTIMEDOPEN : TILE_SWITCHOPEN;
 					else
-						Switcher.m_aType[Team] = Switcher.m_aEndTick[Team] ? TILE_SWITCHTIMEDCLOSE : TILE_SWITCHCLOSE;
+						Switcher.m_vType[Team] = Switcher.m_vEndTick[Team] ? TILE_SWITCHTIMEDCLOSE : TILE_SWITCHCLOSE;
 				}
 
 				if(!GotSwitchStateTeam)
@@ -3893,18 +3893,19 @@ void CGameClient::DetectStrongHook()
 		ToCharCur.Read(&m_Snap.m_aCharacters[ToPlayer].m_Cur);
 
 		CWorldCore World;
+		World.InitCharacters(MAX_CLIENTS);
 
 		for(int Direction = 0; Direction < 2; Direction++)
 		{
 			CCharacterCore ToChar = pFromCharWorld->GetCore();
 			ToChar.Init(&World, Collision(), &m_Teams);
-			World.m_apCharacters[ToPlayer] = &ToChar;
+			World.SetCharacter(ToPlayer, &ToChar);
 			ToChar.Read(&m_Snap.m_aCharacters[ToPlayer].m_Prev);
 			ToChar.m_Id = ToPlayer;
 
 			CCharacterCore FromChar = pFromCharWorld->GetCore();
 			FromChar.Init(&World, Collision(), &m_Teams);
-			World.m_apCharacters[FromPlayer] = &FromChar;
+			World.SetCharacter(FromPlayer, &FromChar);
 			FromChar.Read(&m_Snap.m_aCharacters[FromPlayer].m_Prev);
 			FromChar.m_Id = FromPlayer;
 

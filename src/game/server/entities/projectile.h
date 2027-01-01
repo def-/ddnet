@@ -4,6 +4,7 @@
 #define GAME_SERVER_ENTITIES_PROJECTILE_H
 
 #include <game/server/entity.h>
+#include <game/server/event_mask.h>
 
 class CProjectile : public CEntity
 {
@@ -31,8 +32,13 @@ public:
 
 	void Reset() override;
 	void Tick() override;
+	bool TickWithoutEffects() override;
 	void TickPaused() override;
 	void Snap(int SnappingClient) override;
+	bool IsShortLived() const override { return true; }
+	bool CanSnap(int SnappingClient) override;
+	int SnapLayer() override;
+	void SnapLine(vec2 *pFrom, vec2 *pTo) override;
 	void SwapClients(int Client1, int Client2) override;
 
 private:
@@ -46,7 +52,7 @@ private:
 
 	// DDRace
 
-	CClientMask m_TeamMask;
+	CEventMask m_TeamMask;
 	int m_Bouncing;
 	bool m_Freeze;
 	int m_TuneZone;

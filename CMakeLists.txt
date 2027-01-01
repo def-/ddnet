@@ -2402,6 +2402,8 @@ set_src(ENGINE_SHARED GLOB_RECURSE src/engine/shared
   network_stun.cpp
   packer.cpp
   packer.h
+  packet_receiver.cpp
+  packet_receiver.h
   protocol.h
   protocol7.h
   protocol_ex.cpp
@@ -2430,6 +2432,8 @@ set_src(ENGINE_SHARED GLOB_RECURSE src/engine/shared
   video.h
   websockets.cpp
   websockets.h
+  worker_threads.cpp
+  worker_threads.h
   # tidy-alphabetical-end
 )
 set_src(ENGINE_GFX GLOB src/engine/gfx
@@ -2460,6 +2464,8 @@ set_src(GAME_SHARED GLOB src/game
   mapitems_ex.cpp
   mapitems_ex.h
   mapitems_ex_types.h
+  position_grid.cpp
+  position_grid.h
   prng.cpp
   prng.h
   race_state.h
@@ -3165,6 +3171,8 @@ if(SERVER)
     entities/projectile.h
     entity.cpp
     entity.h
+    event_mask.cpp
+    event_mask.h
     eventhandler.cpp
     eventhandler.h
     gamecontext.cpp
@@ -3182,6 +3190,8 @@ if(SERVER)
     mutes.cpp
     player.cpp
     player.h
+    player_snap_cache.cpp
+    player_snap_cache.h
     playermapping.cpp
     playermapping.h
     save.cpp
@@ -3196,6 +3206,8 @@ if(SERVER)
     teehistorian.h
     teeinfo.cpp
     teeinfo.h
+    tick_groups.cpp
+    tick_groups.h
     # tidy-alphabetical-end
   )
   set(GAME_GENERATED_SERVER

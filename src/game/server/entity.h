@@ -4,6 +4,7 @@
 #define GAME_SERVER_ENTITY_H
 
 #include "gameworld.h"
+#include "interactions.h"
 #include "save.h"
 
 #include <base/vmath.h>
@@ -25,6 +26,7 @@ private:
 	friend CGameWorld; // entity list handling
 	CEntity *m_pPrevTypeEntity;
 	CEntity *m_pNextTypeEntity;
+	bool m_IsTicked = false;
 
 	/* Identity */
 	CGameWorld *m_pGameWorld;
@@ -96,6 +98,8 @@ public: // TODO: Maybe make protected
 	*/
 	virtual void Tick() {}
 
+	virtual bool TickWithoutEffects() { return false; }
+
 	/*
 		Function: TickDeferred
 			Called after all entities Tick() function has been called.
@@ -120,6 +124,14 @@ public: // TODO: Maybe make protected
 				recording.
 	*/
 	virtual void Snap(int SnappingClient) {}
+
+	virtual void SnapLine(vec2 *pFrom, vec2 *pTo) { *pFrom = *pTo = m_Pos; }
+
+	virtual bool IsShortLived() const { return false; }
+
+	virtual bool CanSnap(int SnappingClient) { return true; }
+
+	virtual int SnapLayer() { return CInteractions::LAYER_EVERYONE; }
 
 	/*
 		Function: SwapClients

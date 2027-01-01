@@ -4,6 +4,8 @@
 
 #include <game/server/entity.h>
 
+#include <array>
+#include <map>
 #include <optional>
 
 class CDraggerBeam;
@@ -30,8 +32,9 @@ class CDragger : public CEntity
 	bool m_IgnoreWalls;
 	int m_EvalTick;
 
-	int m_aTargetIdInTeam[MAX_CLIENTS];
-	CDraggerBeam *m_apDraggerBeam[MAX_CLIENTS];
+	std::map<int, int> m_TargetIdInTeam;
+	std::map<int, CDraggerBeam *> m_DraggerBeams;
+	std::array<int, 4> m_aObstacles = {};
 
 	void LookForPlayersToDrag();
 	// Returns the client id of the dragger beam that is snapped with the dragger's id

@@ -3,6 +3,7 @@
 #ifndef ENGINE_SHARED_NETWORK_H
 #define ENGINE_SHARED_NETWORK_H
 
+#include "packet_receiver.h"
 #include "ringbuffer.h"
 #include "stun.h"
 
@@ -10,12 +11,18 @@
 #include <base/types.h>
 
 #include <array>
+#include <chrono>
+#include <functional>
 #include <optional>
+#include <set>
+#include <string>
+#include <unordered_map>
 #include <vector>
 
 class CHuffman;
 class CNetBan;
 class CPacker;
+class CWorkerThreads;
 
 /*
 
@@ -77,7 +84,8 @@ enum
 	NET_MAX_CHUNKHEADERSIZE = 3,
 	NET_PACKETHEADERSIZE = 3,
 	NET_CONNLESS_EXTRA_SIZE = 4,
-	NET_MAX_CLIENTS = 128,
+	NET_MAX_CLIENTS = 10000,
+	NET_DEFAULT_MAX_CLIENTS = 128,
 	NET_MAX_CONSOLE_CLIENTS = 4,
 	NET_MAX_SEQUENCE = 1 << 10,
 	NET_MAX_PACKET_CHUNKS = 0xFF,
@@ -230,6 +238,22 @@ public:
 	CONNECTIVITY GetConnectivity(int NetType, NETADDR *pGlobalAddr);
 };
 
+class CNetSender
+{
+public:
+	void Send(const void *pData, int DataSize);
+	void Flush();
+
+private:
+	friend class CNetConnection;
+
+	NETSOCKET m_Socket;
+	NETADDR m_PeerAddr;
+	SECURITY_TOKEN m_SecurityToken;
+	bool m_Sixup;
+	CNetPacketConstruct m_Construct;
+};
+
 class CNetConnection
 {
 	// TODO: is this needed because this needs to be aware of
@@ -270,6 +294,8 @@ private:
 	char m_aErrorString[256];
 
 	CNetPacketConstruct m_Construct;
+	int m_NumSenderChunks;
+	int m_SenderDataSize;
 
 	NETADDR m_aConnectAddrs[16];
 	int m_NumConnectAddrs;
@@ -314,6 +340,7 @@ public:
 
 	int Update();
 	int Flush();
+	bool PrepareSender(CNetSender *pSender);
 
 	int Feed(CNetPacketConstruct *pPacket, NETADDR *pAddr, SECURITY_TOKEN SecurityToken = NET_SECURITY_TOKEN_UNSUPPORTED, SECURITY_TOKEN ResponseToken = NET_SECURITY_TOKEN_UNSUPPORTED);
 	int QueueChunk(int Flags, int DataSize, const void *pData);
@@ -341,6 +368,7 @@ public:
 
 	int AckSequence() const { return m_Ack; }
 	int SeqSequence() const { return m_Sequence; }
+	int NumUnackedChunks() const { return (m_Sequence - m_PeerAck + NET_MAX_SEQUENCE) % NET_MAX_SEQUENCE; }
 	int SecurityToken() const { return m_SecurityToken; }
 	CStaticRingBuffer<CNetChunkResend, NET_CONN_BUFFERSIZE> *ResendBuffer() { return &m_Buffer; }
 
@@ -374,6 +402,7 @@ private:
 
 	char m_aBuffer[NET_MAX_PACKETSIZE];
 	int m_BufferOffset;
+	std::string m_Unsent;
 
 	char m_aErrorString[256];
 
@@ -382,6 +411,7 @@ private:
 
 	void SetPeerAddr(const NETADDR *pAddr);
 	void ClearPeerAddr();
+	int SendUnsent();
 
 public:
 	int Init(NETSOCKET Socket, const NETADDR *pAddr);
@@ -425,6 +455,11 @@ private:
 // server side
 class CNetServer
 {
+public:
+	using FCanHandleChunk = std::function<bool(const CNetChunk &Chunk)>;
+	using FHandleChunk = std::function<void(const CNetChunk &Chunk, int64_t RecvTime)>;
+
+private:
 	struct CSlot
 	{
 	public:
@@ -444,9 +479,12 @@ class CNetServer
 	NETADDR m_Address;
 	NETSOCKET m_Socket;
 	CNetBan *m_pNetBan;
-	CSlot m_aSlots[NET_MAX_CLIENTS];
-	int m_MaxClients = NET_MAX_CLIENTS;
+	std::vector<CSlot> m_vSlots = std::vector<CSlot>(NET_DEFAULT_MAX_CLIENTS);
 	int m_MaxClientsPerIp;
+
+	std::unordered_map<NETADDR, int> m_SlotsByAddr;
+	std::unordered_map<NETADDR, std::vector<int>> m_SlotsByIp;
+	std::set<int> m_FreeSlots;
 
 	bool m_FlushBatch = false;
 	bool m_aFlushPending[NET_MAX_CLIENTS] = {};
@@ -467,6 +505,8 @@ class CNetServer
 	// `m_NumRecvPackets` per Recv() batch, the others per second
 	int m_NumRecvPackets = 0;
 	int64_t m_BudgetStart = 0;
+	int64_t m_LastConnectionUpdate = 0;
+	int m_ConnectionUpdatePart = 0;
 	int m_NumPreConnDecompress = 0;
 	int m_NumBanReplies = 0;
 
@@ -474,17 +514,31 @@ class CNetServer
 
 	CPacketChunkUnpacker m_PacketChunkUnpacker;
 	CNetPacketConstruct m_RecvBuffer;
+	int64_t m_RecvTime = 0;
 
+	CPacketReceiver m_Receiver;
+	CReceivedPackets m_ReceivedPackets;
+	size_t m_NextReceivedPacket = 0;
+	std::vector<int> m_vReceivedPacketSlots;
+	std::vector<uint8_t> m_vIsReceivedPacketHandled;
+	std::vector<uint8_t> m_vHasUnhandledPacket;
+	std::vector<int> m_vNumReceivedChunks;
+	int64_t m_RecvDeadline = 0;
+
+	int RecvPacket(NETADDR *pAddr, unsigned char **ppData);
+	bool HandlePacketParallel(const CReceivedPackets::CPacket &Packet, int Slot, const FCanHandleChunk &CanHandleChunk, const FHandleChunk &HandleChunk);
 	void OnTokenCtrlMsg(NETADDR &Addr, int ControlMsg, const CNetPacketConstruct &Packet, int Slot);
 	int OnSixupCtrlMsg(NETADDR &Addr, CNetChunk *pChunk, int ControlMsg, const CNetPacketConstruct &Packet, SECURITY_TOKEN &ResponseToken, SECURITY_TOKEN Token, int Slot);
 	void OnPreConnMsg(NETADDR &Addr, CNetPacketConstruct &Packet, int Slot);
 	bool ClientExists(const NETADDR &Addr) { return GetClientSlot(Addr) != -1; }
 	int GetClientSlot(const NETADDR &Addr);
+	void OnSlotUsed(int Slot, const NETADDR &Addr);
+	void OnSlotFreed(int Slot);
 	void SendControl(NETADDR &Addr, int ControlMsg, const void *pExtra, int ExtraSize, SECURITY_TOKEN SecurityToken);
 
 	int TryAcceptClient(NETADDR &Addr, SECURITY_TOKEN SecurityToken, int Slot, bool VanillaAuth = false, bool Sixup = false, SECURITY_TOKEN Token = 0);
-	int NumClientsWithAddr(NETADDR Addr);
-	bool HasTimedOutClientWithAddr(NETADDR Addr);
+	int NumClientsWithAddr(const NETADDR &Addr) const;
+	bool HasTimedOutClientWithAddr(const NETADDR &Addr) const;
 	bool Connlimit(NETADDR Addr);
 	void SendMsgs(NETADDR &Addr, const CPacker **ppMsgs, int Num);
 
@@ -498,8 +552,17 @@ public:
 
 	//
 	int Recv(CNetChunk *pChunk, SECURITY_TOKEN *pResponseToken);
+	int64_t RecvTime() const { return m_RecvTime; }
 	int Send(CNetChunk *pChunk);
+	bool PrepareSender(int ClientId, CNetSender *pSender) { return m_vSlots[ClientId].m_Connection.PrepareSender(pSender); }
+	int NumUnackedChunks(int ClientId) const { return m_vSlots[ClientId].m_Connection.NumUnackedChunks(); }
 	void Update();
+
+	void StartReceiver();
+	bool HasReceiver() const { return m_Receiver.IsRunning(); }
+	void Wait(std::chrono::nanoseconds Duration);
+
+	void HandleParallel(CWorkerThreads &WorkerThreads, const FCanHandleChunk &CanHandleChunk, const FHandleChunk &HandleChunk);
 
 	// While a flush batch is open, sends requesting MSGFLAG_FLUSH only queue
 	// their chunk and mark the connection; EndFlushBatch() then flushes each
@@ -512,14 +575,15 @@ public:
 	void Drop(int ClientId, const char *pReason);
 
 	// status requests
-	const NETADDR *ClientAddr(int ClientId) const { return m_aSlots[ClientId].m_Connection.PeerAddress(); }
-	const std::array<char, NETADDR_MAXSTRSIZE> &ClientAddrString(int ClientId, bool IncludePort) const { return m_aSlots[ClientId].m_Connection.PeerAddressString(IncludePort); }
-	bool HasSecurityToken(int ClientId) const { return m_aSlots[ClientId].m_Connection.SecurityToken() != NET_SECURITY_TOKEN_UNSUPPORTED; }
+	const NETADDR *ClientAddr(int ClientId) const { return m_vSlots[ClientId].m_Connection.PeerAddress(); }
+	const std::vector<int> &ClientsWithAddr(const NETADDR &Addr) const;
+	const std::array<char, NETADDR_MAXSTRSIZE> &ClientAddrString(int ClientId, bool IncludePort) const { return m_vSlots[ClientId].m_Connection.PeerAddressString(IncludePort); }
+	bool HasSecurityToken(int ClientId) const { return m_vSlots[ClientId].m_Connection.SecurityToken() != NET_SECURITY_TOKEN_UNSUPPORTED; }
 	NETADDR Address() const { return m_Address; }
 	NETSOCKET Socket() const { return m_Socket; }
 	CNetBan *NetBan() const { return m_pNetBan; }
 	int NetType() const { return net_socket_type(m_Socket); }
-	int MaxClients() const { return m_MaxClients; }
+	int MaxClients() const { return m_vSlots.size(); }
 
 	void SendTokenSixup(NETADDR &Addr, SECURITY_TOKEN Token);
 

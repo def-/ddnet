@@ -117,7 +117,7 @@ void CProjectile::Tick()
 			for(int i = 0; i < Num; ++i)
 			{
 				auto *pChr = static_cast<CCharacter *>(apEnts[i]);
-				if(pChr && (m_Layer != LAYER_SWITCH || (m_Layer == LAYER_SWITCH && m_Number > 0 && m_Number < (int)Switchers().size() && Switchers()[m_Number].m_aStatus[pChr->Team()])))
+				if(pChr && (m_Layer != LAYER_SWITCH || (m_Layer == LAYER_SWITCH && m_Number > 0 && m_Number < (int)Switchers().size() && Switchers()[m_Number].m_vStatus[pChr->Team()])))
 					pChr->Freeze();
 			}
 		}

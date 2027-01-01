@@ -15,6 +15,10 @@ public:
 	void Tick() override;
 	void TickPaused() override;
 	void Snap(int SnappingClient) override;
+	bool IsShortLived() const override { return true; }
+	bool CanSnap(int SnappingClient) override;
+	int SnapLayer() override;
+	void SnapLine(vec2 *pFrom, vec2 *pTo) override;
 	void SwapClients(int Client1, int Client2) override;
 
 	int GetOwnerId() const override { return m_Owner; }

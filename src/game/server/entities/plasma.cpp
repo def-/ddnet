@@ -69,7 +69,7 @@ bool CPlasma::HitCharacter(CCharacter *pTarget)
 	}
 
 	// Super player should not be able to stop the plasma bullets
-	if(pHitPlayer->Team() == TEAM_SUPER)
+	if(pHitPlayer->Team() == GameServer()->TeamSuper())
 	{
 		return false;
 	}
@@ -109,14 +109,17 @@ void CPlasma::Reset()
 	m_MarkedForDestroy = true;
 }
 
-void CPlasma::Snap(int SnappingClient)
+bool CPlasma::CanSnap(int SnappingClient)
 {
 	// Only players who can see the targeted player can see the plasma bullet
 	CCharacter *pTarget = GameServer()->GetPlayerChar(m_ForClientId);
-	if(!pTarget || !pTarget->CanSnapCharacter(SnappingClient))
-	{
+	return pTarget && pTarget->CanSnapCharacter(SnappingClient);
+}
+
+void CPlasma::Snap(int SnappingClient)
+{
+	if(!CanSnap(SnappingClient))
 		return;
-	}
 
 	// Only players with the plasma bullet in their field of view or who want to see everything will receive the snap
 	if(NetworkClipped(SnappingClient) || !GetId().has_value())

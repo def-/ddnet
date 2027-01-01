@@ -5,12 +5,14 @@
 #include <engine/shared/protocol.h>
 
 #include <game/race_state.h>
+#include <game/server/event_mask.h>
 #include <game/server/gamecontext.h>
 #include <game/team_state.h>
 #include <game/teamscore.h>
 
 #include <memory>
 #include <optional>
+#include <vector>
 
 class CCharacter;
 class CPlayer;
@@ -26,26 +28,27 @@ class CGameTeams
 	// could go around the startline on a map, leave one tee behind at
 	// start, go to the finish line, let the tee start and kill, allowing
 	// the team to finish instantly.
-	bool m_aTeeStarted[MAX_CLIENTS];
-	bool m_aTeeFinished[MAX_CLIENTS];
-	int m_aLastChat[MAX_CLIENTS];
+	bool m_aTeeStarted[SERVER_MAX_CLIENTS];
+	bool m_aTeeFinished[SERVER_MAX_CLIENTS];
+	int m_aLastChat[SERVER_MAX_CLIENTS];
 
-	ETeamState m_aTeamState[NUM_DDRACE_TEAMS];
-	bool m_aTeamLocked[NUM_DDRACE_TEAMS];
-	bool m_aTeamFlock[NUM_DDRACE_TEAMS];
-	CClientMask m_aInvited[NUM_DDRACE_TEAMS];
-	bool m_aPractice[NUM_DDRACE_TEAMS];
-	std::shared_ptr<CScoreSaveResult> m_apSaveTeamResult[NUM_DDRACE_TEAMS];
-	uint64_t m_aLastSwap[MAX_CLIENTS]; // index is id of player who initiated swap
-	bool m_aTeamSentStartWarning[NUM_DDRACE_TEAMS];
+	std::vector<int> m_avMembers[SERVER_MAX_DDRACE_TEAMS];
+	ETeamState m_aTeamState[SERVER_MAX_DDRACE_TEAMS];
+	bool m_aTeamLocked[SERVER_MAX_DDRACE_TEAMS];
+	bool m_aTeamFlock[SERVER_MAX_DDRACE_TEAMS];
+	std::vector<int> m_avInvited[SERVER_MAX_DDRACE_TEAMS];
+	bool m_aPractice[SERVER_MAX_DDRACE_TEAMS];
+	std::shared_ptr<CScoreSaveResult> m_apSaveTeamResult[SERVER_MAX_DDRACE_TEAMS];
+	uint64_t m_aLastSwap[SERVER_MAX_CLIENTS]; // index is id of player who initiated swap
+	bool m_aTeamSentStartWarning[SERVER_MAX_DDRACE_TEAMS];
 	// `m_aTeamUnfinishableKillTick` is -1 by default and gets set when a
 	// team becomes unfinishable. If the team hasn't entered practice mode
 	// by that time, it'll get killed to prevent people not understanding
 	// the message from playing for a long time in an unfinishable team.
-	int m_aTeamUnfinishableKillTick[NUM_DDRACE_TEAMS];
+	int m_aTeamUnfinishableKillTick[SERVER_MAX_DDRACE_TEAMS];
 
 	// Team numbers as they are sent to clients before VERSION_DDNET_128_TEAMS, see UpdateLegacyTeamMap
-	int m_aLegacyTeamMap[NUM_DDRACE_TEAMS];
+	int m_aLegacyTeamMap[SERVER_MAX_DDRACE_TEAMS];
 	void UpdateLegacyTeamMap();
 
 	CGameContext *m_pGameContext;
@@ -82,6 +85,7 @@ public:
 	 */
 	int TeamForClient(int Team, int ClientId) const;
 	bool ClientSupportsServerNumTeams(int ClientId) const;
+	int ClientNumTeams(int ClientId) const;
 
 	void OnCharacterStart(int ClientId);
 	void OnCharacterFinish(int ClientId);
@@ -99,9 +103,10 @@ public:
 
 	void ChangeTeamState(int Team, ETeamState State);
 
-	CClientMask TeamMask(int Team, int ExceptId = -1, int Asker = -1, int VersionFlags = CGameContext::FLAG_SIX | CGameContext::FLAG_SIXUP);
+	CEventMask TeamMask(int Team, int ExceptId = -1, int Asker = -1, int VersionFlags = CGameContext::FLAG_SIX | CGameContext::FLAG_SIXUP);
 
 	int TeamSize(int Team) const;
+	bool HasStarted(int Team);
 
 	// need to be very careful using this method. SERIOUSLY...
 	void SetForceCharacterTeam(int ClientId, int Team);

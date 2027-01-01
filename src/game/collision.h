@@ -7,6 +7,7 @@
 
 #include <engine/shared/protocol.h>
 
+#include <array>
 #include <map>
 #include <vector>
 
@@ -61,6 +62,8 @@ public:
 	int GetFrontCollisionAt(float x, float y) const { return GetFrontTile(round_to_int(x), round_to_int(y)); }
 	int IntersectNoLaser(vec2 Pos0, vec2 Pos1, vec2 *pOutCollision, vec2 *pOutBeforeCollision) const;
 	int IntersectNoLaserNoWalls(vec2 Pos0, vec2 Pos1, vec2 *pOutCollision, vec2 *pOutBeforeCollision) const;
+	bool IsLineBlocked(vec2 Pos0, vec2 Pos1, std::array<int, 4> &aObstacles) const;
+	bool IsLaserBlocked(vec2 Pos0, vec2 Pos1, bool IgnoreWalls, std::array<int, 4> &aObstacles) const;
 	int IntersectAir(vec2 Pos0, vec2 Pos1, vec2 *pOutCollision, vec2 *pOutBeforeCollision) const;
 	int GetIndex(int x, int y) const;
 	int GetIndex(vec2 PrevPos, vec2 Pos) const;
@@ -142,11 +145,14 @@ public:
 	size_t TeleAllSize(int Number);
 
 	const std::vector<vec2> &TeleIns(int Number) { return m_TeleIns[Number]; }
-	const std::vector<vec2> &TeleOuts(int Number) { return m_TeleOuts[Number]; }
+	const std::vector<vec2> &TeleOuts(int Number) const;
 	const std::vector<vec2> &TeleCheckOuts(int Number) { return m_TeleCheckOuts[Number]; }
 	const std::vector<vec2> &TeleOthers(int Number) { return m_TeleOthers[Number]; }
 
 private:
+	template<typename FIsBlocking>
+	bool IsBlocked(vec2 Pos0, vec2 Pos1, int NumPositions, float Length, std::array<int, 4> &aObstacles, FIsBlocking &&IsBlocking) const;
+
 	CLayers *m_pLayers;
 
 	int m_Width;

@@ -52,10 +52,17 @@ std::optional<int> CSnapIdPool::NewId()
 	while(m_FirstTimed != -1 && m_aIds[m_FirstTimed].m_Timeout < Now)
 		RemoveFirstTimeout();
 
+	if(m_FirstFree == -1 && m_FirstTimed != -1 && m_aIds[m_FirstTimed].m_Timeout - time_freq() * 4 < Now)
+		RemoveFirstTimeout();
+
 	int Id = m_FirstFree;
 	if(Id == -1)
 	{
-		dbg_msg("server", "invalid id");
+		if(Now - m_LastWarning > time_freq())
+		{
+			m_LastWarning = Now;
+			dbg_msg("server", "invalid id");
+		}
 		return std::nullopt;
 	}
 	m_FirstFree = m_aIds[m_FirstFree].m_Next;

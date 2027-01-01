@@ -192,7 +192,7 @@ void CGameControllerDDNet::OnPlayerConnect(CPlayer *pPlayer)
 	{
 		char aBuf[512];
 		str_format(aBuf, sizeof(aBuf), "'%s' entered and joined the %s", Server()->ClientName(ClientId), GetTeamName(pPlayer->GetTeam()));
-		GameServer()->SendChat(-1, TEAM_ALL, aBuf, -1);
+		GameServer()->SendChatAbout(ClientId, aBuf);
 
 		GameServer()->SendChatTarget(ClientId, "DDraceNetwork Mod. Version: " GAME_VERSION);
 		GameServer()->SendChatTarget(ClientId, "please visit DDNet.org or say /info and make sure to read our /rules");
@@ -206,13 +206,13 @@ void CGameControllerDDNet::OnPlayerDisconnect(CPlayer *pPlayer, const char *pRea
 
 	IGameController::OnPlayerDisconnect(pPlayer, pReason);
 
-	if(!GameServer()->PlayerModerating() && WasModerator)
+	if(WasModerator && !GameServer()->PlayerModerating())
 		GameServer()->SendChat(-1, TEAM_ALL, "Server kick/spec votes are no longer actively moderated.");
 
 	if(g_Config.m_SvTeam != SV_TEAM_FORCED_SOLO)
 		Teams().SetForceCharacterTeam(ClientId, TEAM_FLOCK);
 
-	for(int Team = TEAM_FLOCK + 1; Team < TEAM_SUPER; Team++)
+	for(int Team = TEAM_FLOCK + 1; Team < Teams().m_Core.TeamSuper(); Team++)
 		if(Teams().IsInvited(Team, ClientId))
 			Teams().SetClientInvited(Team, ClientId, false);
 }

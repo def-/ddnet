@@ -289,88 +289,103 @@ const CSnapshotDelta::CData *CSnapshotDelta::EmptyDelta() const
 	return &m_Empty;
 }
 
-// TODO: OPT: this should be made much faster
-int CSnapshotDelta::CreateDelta(const CSnapshot *pFrom, const CSnapshot *pTo, CSnapshotDeltaBuffer *pDstData)
+CSnapshotDeltaWriter::CSnapshotDeltaWriter(const CSnapshotDelta *pSnapshotDelta, CSnapshotDeltaBuffer *pDstData) :
+	m_pSnapshotDelta(pSnapshotDelta), m_pDelta((CSnapshotDelta::CData *)pDstData->m_aData), m_pData(m_pDelta->m_aData)
 {
-	CData *pDelta = (CData *)pDstData->m_aData;
-	int *pData = (int *)pDelta->m_aData;
+	m_pDelta->m_NumDeletedItems = 0;
+	m_pDelta->m_NumUpdateItems = 0;
+	m_pDelta->m_NumTempItems = 0;
+}
 
-	pDelta->m_NumDeletedItems = 0;
-	pDelta->m_NumUpdateItems = 0;
-	pDelta->m_NumTempItems = 0;
+void CSnapshotDeltaWriter::DeleteItem(int Type, int Id)
+{
+	m_pDelta->m_NumDeletedItems++;
+	*m_pData++ = (Type << 16) | Id;
+}
 
-	CItemList aHashlist[HASHLIST_SIZE];
-	GenerateHash(aHashlist, pTo);
+void CSnapshotDeltaWriter::UpdateItem(int Type, int Id, const int *pPast, const int *pCurrent, int Size)
+{
+	const bool IncludeSize = Type >= CSnapshotDelta::MAX_NETOBJSIZES || !m_pSnapshotDelta->m_aItemSizes[Type];
+	int *pItemDataDst = m_pData + (IncludeSize ? 3 : 2);
+	const int NumInts = Size / sizeof(int32_t);
+	if(!pPast)
+		mem_copy(pItemDataDst, pCurrent, Size);
+	else if(!CSnapshotDelta::DiffItem(pPast, pCurrent, pItemDataDst, NumInts))
+		return;
 
-	// pack deleted stuff
-	for(int i = 0; i < pFrom->NumItems(); i++)
-	{
-		const CSnapshotItem *pFromItem = pFrom->GetItem(i);
-		if(GetItemIndexHashed(pFromItem->Key(), aHashlist) == -1)
-		{
-			// deleted
-			pDelta->m_NumDeletedItems++;
-			*pData = pFromItem->Key();
-			pData++;
-		}
-	}
+	m_pData[0] = Type;
+	m_pData[1] = Id;
+	if(IncludeSize)
+		m_pData[2] = NumInts;
+	m_pData = pItemDataDst + NumInts;
+	m_pDelta->m_NumUpdateItems++;
+}
 
-	GenerateHash(aHashlist, pFrom);
-
+// TODO: OPT: this should be made much faster
+void CSnapshotDeltaWriter::AddSnapshot(const CSnapshot *pFrom, const CSnapshot *pTo)
+{
 	// fetch previous indices
 	// we do this as a separate pass because it helps the cache
 	int aPastIndices[CSnapshot::MAX_ITEMS];
+	bool aKept[CSnapshot::MAX_ITEMS] = {};
 	const int NumItems = pTo->NumItems();
+	const int NumPastItems = pFrom->NumItems();
+	CItemList aHashlist[HASHLIST_SIZE];
+	bool HasHashlist = false;
+	int NextPastIndex = 0;
 	for(int i = 0; i < NumItems; i++)
 	{
-		const CSnapshotItem *pCurItem = pTo->GetItem(i); // O(1) .. O(n)
-		aPastIndices[i] = GetItemIndexHashed(pCurItem->Key(), aHashlist); // O(n) .. O(n^n)
-	}
-
-	for(int i = 0; i < NumItems; i++)
-	{
-		// do delta
-		const int ItemSize = pTo->GetItemSize(i); // O(1) .. O(n)
-		const CSnapshotItem *pCurItem = pTo->GetItem(i); // O(1) .. O(n)
-		const int PastIndex = aPastIndices[i];
-		const bool IncludeSize = pCurItem->InternalType() >= MAX_NETOBJSIZES || !m_aItemSizes[pCurItem->InternalType()];
-
-		if(PastIndex != -1)
+		const int Key = pTo->GetItem(i)->Key();
+		int PastIndex;
+		if(NextPastIndex < NumPastItems && pFrom->GetItem(NextPastIndex)->Key() == Key)
 		{
-			int *pItemDataDst = pData + 3;
-
-			const CSnapshotItem *pPastItem = pFrom->GetItem(PastIndex);
-
-			if(!IncludeSize)
-				pItemDataDst = pData + 2;
-
-			if(DiffItem(pPastItem->Data(), pCurItem->Data(), pItemDataDst, ItemSize / sizeof(int32_t)))
-			{
-				*pData++ = pCurItem->InternalType();
-				*pData++ = pCurItem->Id();
-				if(IncludeSize)
-					*pData++ = ItemSize / sizeof(int32_t);
-				pData += ItemSize / sizeof(int32_t); // NOLINT(bugprone-sizeof-expression)
-				pDelta->m_NumUpdateItems++;
-			}
+			PastIndex = NextPastIndex;
 		}
 		else
 		{
-			*pData++ = pCurItem->InternalType();
-			*pData++ = pCurItem->Id();
-			if(IncludeSize)
-				*pData++ = ItemSize / sizeof(int32_t);
-
-			mem_copy(pData, pCurItem->Data(), ItemSize);
-			pData += ItemSize / sizeof(int32_t); // NOLINT(bugprone-sizeof-expression)
-			pDelta->m_NumUpdateItems++;
+			if(!HasHashlist)
+			{
+				GenerateHash(aHashlist, pFrom);
+				HasHashlist = true;
+			}
+			PastIndex = GetItemIndexHashed(Key, aHashlist);
 		}
+		if(PastIndex != -1)
+		{
+			aKept[PastIndex] = true;
+			NextPastIndex = PastIndex + 1;
+		}
+		aPastIndices[i] = PastIndex;
 	}
 
-	if(!pDelta->m_NumDeletedItems && !pDelta->m_NumUpdateItems && !pDelta->m_NumTempItems)
+	// pack deleted stuff
+	for(int i = 0; i < NumPastItems; i++)
+	{
+		if(!aKept[i])
+			DeleteItem(pFrom->GetItem(i)->InternalType(), pFrom->GetItem(i)->Id());
+	}
+
+	for(int i = 0; i < NumItems; i++)
+	{
+		const CSnapshotItem *pItem = pTo->GetItem(i);
+		const int *pPast = aPastIndices[i] == -1 ? nullptr : pFrom->GetItem(aPastIndices[i])->Data();
+		UpdateItem(pItem->InternalType(), pItem->Id(), pPast, pItem->Data(), pTo->GetItemSize(i));
+	}
+}
+
+int CSnapshotDeltaWriter::Finish() const
+{
+	if(!m_pDelta->m_NumDeletedItems && !m_pDelta->m_NumUpdateItems && !m_pDelta->m_NumTempItems)
 		return 0;
 
-	return (int)((char *)pData - (char *)pDelta);
+	return (char *)m_pData - (char *)m_pDelta;
+}
+
+int CSnapshotDelta::CreateDelta(const CSnapshot *pFrom, const CSnapshot *pTo, CSnapshotDeltaBuffer *pDstData) const
+{
+	CSnapshotDeltaWriter Writer(this, pDstData);
+	Writer.AddSnapshot(pFrom, pTo);
+	return Writer.Finish();
 }
 
 int CSnapshotDelta::DebugDumpDelta(const void *pSrcData, int DataSize)
@@ -746,11 +761,36 @@ void CSnapshotBuilder::Init(bool Sixup)
 	m_Building = true;
 	m_HasDroppedItem = false;
 	m_Sixup = Sixup;
+	m_MaxItems = CSnapshot::MAX_ITEMS;
+	m_MaxSize = CSnapshot::MAX_SIZE;
 
 	for(int i = 0; i < m_NumExtendedItemTypes; i++)
 	{
 		AddExtendedItemType(i);
 	}
+}
+
+void CSnapshotBuilder::AddExtendedItemTypes(int First, int Last)
+{
+	dbg_assert(!m_Building, "Snapshot builder is already building snapshot.");
+	for(int Type = First; Type <= Last; Type++)
+	{
+		dbg_assert(m_NumExtendedItemTypes < MAX_EXTENDED_ITEM_TYPES, "too many extended item types");
+		m_aExtendedItemTypes[m_NumExtendedItemTypes] = Type;
+		m_NumExtendedItemTypes++;
+	}
+}
+
+int CSnapshotBuilder::InternalType(int Type)
+{
+	return Type >= OFFSET_UUID ? GetTypeFromIndex(GetExtendedItemTypeIndex(Type)) : Type;
+}
+
+void CSnapshotBuilder::Reserve(int NumItems, int Size)
+{
+	dbg_assert(m_Building, "Snapshot builder is not building snapshot. Call `Reserve` between `Init` and `Finish`.");
+	m_MaxItems = CSnapshot::MAX_ITEMS - NumItems;
+	m_MaxSize = CSnapshot::MAX_SIZE - Size;
 }
 
 CSnapshotItem *CSnapshotBuilder::GetItem(int Index)
@@ -892,14 +932,14 @@ void *CSnapshotBuilder::NewItemRaw(int Type, int Id, int Size)
 		Type = GetTypeFromIndex(ExtendedItemTypeIndex);
 	}
 
-	if(m_NumItems >= CSnapshot::MAX_ITEMS)
+	if(m_NumItems >= m_MaxItems)
 	{
 		return nullptr;
 	}
 
 	const size_t OffsetSize = (m_NumItems + 1) * sizeof(int);
 	const size_t ItemSize = sizeof(CSnapshotItem) + Size;
-	if(sizeof(CSnapshot) + OffsetSize + m_DataSize + ItemSize > CSnapshot::MAX_SIZE)
+	if(sizeof(CSnapshot) + OffsetSize + m_DataSize + ItemSize > (size_t)m_MaxSize)
 	{
 		return nullptr;
 	}

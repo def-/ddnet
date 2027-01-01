@@ -36,7 +36,7 @@ bool CLight::HitCharacter()
 		return false;
 	for(auto *pChar : vpHitCharacters)
 	{
-		if(m_Layer == LAYER_SWITCH && m_Number > 0 && !Switchers()[m_Number].m_aStatus[pChar->Team()])
+		if(m_Layer == LAYER_SWITCH && m_Number > 0 && !Switchers()[m_Number].m_vStatus[pChar->Team()])
 			continue;
 		pChar->Freeze();
 	}
@@ -111,11 +111,11 @@ void CLight::Snap(int SnappingClient)
 	vec2 From = m_Pos;
 	int StartTick = -1;
 
-	if(pChr && pChr->Team() == TEAM_SUPER)
+	if(pChr && pChr->Team() == GameServer()->TeamSuper())
 	{
 		From = m_Pos;
 	}
-	else if(pChr && m_Layer == LAYER_SWITCH && m_Number > 0 && Switchers()[m_Number].m_aStatus[pChr->Team()])
+	else if(pChr && m_Layer == LAYER_SWITCH && m_Number > 0 && Switchers()[m_Number].m_vStatus[pChr->Team()])
 	{
 		From = m_To;
 	}
@@ -128,7 +128,7 @@ void CLight::Snap(int SnappingClient)
 	if(SnappingClientVersion < VERSION_DDNET_ENTITY_NETOBJS)
 	{
 		int Tick = (Server()->Tick() % Server()->TickSpeed()) % 6;
-		if(pChr && pChr->IsAlive() && m_Layer == LAYER_SWITCH && m_Number > 0 && !Switchers()[m_Number].m_aStatus[pChr->Team()] && Tick)
+		if(pChr && pChr->IsAlive() && m_Layer == LAYER_SWITCH && m_Number > 0 && !Switchers()[m_Number].m_vStatus[pChr->Team()] && Tick)
 			return;
 
 		StartTick = m_EvalTick;
@@ -140,4 +140,10 @@ void CLight::Snap(int SnappingClient)
 
 	GameServer()->SnapLaserObject(CSnapContext(SnappingClientVersion, Server()->IsSixup(SnappingClient), SnappingClient), GetId().value(),
 		m_Pos, From, StartTick, -1, LASERTYPE_FREEZE, 0, m_Number);
+}
+
+void CLight::SnapLine(vec2 *pFrom, vec2 *pTo)
+{
+	*pFrom = m_Pos;
+	*pTo = m_To;
 }

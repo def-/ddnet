@@ -5,7 +5,7 @@
 
 #include <generated/protocol7.h>
 
-#include <game/teamscore.h>
+#include <vector>
 
 class CGameContext;
 class CPlayer;
@@ -24,6 +24,7 @@ class CPlayer;
 //
 // Additionally there is the "See Others" feature which lets you cycle through a list of
 // all players manually in pause or spectator mode by holding right shift (+spectate) or call vote menu.
+//
 
 class CPlayerMapping
 {
@@ -38,6 +39,13 @@ public:
 		}
 		bool m_SkipTimeoutedId;
 		bool m_ClearSlots;
+	};
+
+	class CViewer
+	{
+	public:
+		int m_ClientId;
+		int m_MapId;
 	};
 
 private:
@@ -55,9 +63,35 @@ private:
 	// Dont reserve more than half of the 62 slots for players in teams, the rest is needed for the closest tees
 	static constexpr int ms_MaxTotalTeamSizePlayerMap = 30;
 
-	int m_aTeamSizes[NUM_DDRACE_TEAMS];
+	static constexpr int ms_MaxAddedPlayers = 32;
+	static constexpr int ms_MaxReplacedPlayers = 4;
+	static constexpr int ms_EmptyPlaces = 8;
+	static constexpr float ms_InteractionDistance = 600.0f;
+
+	std::vector<int> m_vTeamSizes;
 	bool m_ReserveAnyTeamSlots;
-	char m_aSeeOthersName[MAX_NAME_LENGTH];
+
+	class CNearestSearch
+	{
+	public:
+		enum class EMark : uint8_t
+		{
+			NONE,
+			MAPPED,
+			WANTED,
+			KEEP,
+		};
+		std::vector<EMark> m_vMarks;
+		class CCandidate
+		{
+		public:
+			float m_Distance;
+			int m_ClientId;
+		};
+		std::vector<CCandidate> m_vCandidates;
+		std::vector<CCandidate> m_vMapped;
+		std::vector<int> m_vWanted;
+	};
 
 	class CPlayerMap
 	{
@@ -69,13 +103,24 @@ private:
 		int m_ClientId;
 		int m_NumReserved;
 		bool m_UpdateTeamsState;
+		bool m_SharesIds;
 		bool m_aReserved[MAX_CLIENTS];
+		bool IsReserved(int MapId) const;
+		int m_aNextUseTick[MAX_CLIENTS];
+		int m_aViewerIndex[MAX_CLIENTS];
 		bool m_ResortReserved;
 		int *m_pMap;
 		int *m_pReverseMap;
 		void Update();
-		void Add(int MapId, int ClientId);
+		void UpdateNearest();
+		bool FindNearest(CNearestSearch &Search);
+		void ApplyNearest();
+		int m_aNearest[MAX_CLIENTS];
+		void UpdateOverhang(int ClientCount);
+		void Add(int MapId, int ClientId, bool Reserved);
 		int Remove(int MapId);
+		void Clear();
+		int MapId(int ClientId) const;
 		void InsertNextEmptyOrReplace(int ClientId);
 		int MapSize() const;
 		// See others
@@ -83,7 +128,8 @@ private:
 		int m_TotalOverhang;
 		int m_NumPages;
 		int m_NumSeeOthers;
-		bool m_aWasSeeOthers[MAX_CLIENTS];
+		char m_aSeeOthersName[MAX_NAME_LENGTH];
+		std::vector<bool> m_vWasSeeOthers;
 		int m_LastSeeOthersVoteTick;
 		bool m_DoSeeOthersByVote;
 		void DoSeeOthers();
@@ -91,8 +137,42 @@ private:
 		void UpdateSeeOthers() const;
 		void ResetSeeOthers();
 		int MaxNumSeeOthers();
-	} m_aMap[MAX_CLIENTS];
+		class CTeamNumber
+		{
+		public:
+			int m_Team;
+			int m_Number;
+		};
+		std::vector<CTeamNumber> m_vTeamNumbers;
+		void UpdateTeamNumbers(int *pNumbers);
+		size_t m_NextFill;
+		int m_NextTeamsStateTick;
+		int m_aStrongWeakOrder[MAX_CLIENTS];
+		void UpdateStrongWeakIds(const int *pMap);
+	};
+	std::vector<CPlayerMap> m_vMaps;
 	void UpdatePlayerMap(int ClientId);
+
+	bool m_UseNearest = false;
+	int m_ClientCount;
+	int m_NextClientCountTick;
+	void TickNearest();
+	void RemoveViewer(int ClientId, int ViewerIndex);
+	std::vector<std::vector<CViewer>> m_vvViewers;
+	std::vector<int> m_vPlayers;
+	std::vector<int> m_vTeamPlayers;
+	std::vector<int> m_vFirstTeamPlayer;
+
+	std::vector<int> m_vTeamNumbers;
+
+	std::vector<CNearestSearch> m_vSearches;
+	enum class EUpdate : uint8_t
+	{
+		NONE,
+		APPLY_NEAREST,
+		ALL,
+	};
+	std::vector<EUpdate> m_vUpdates;
 
 public:
 	class CGameContext *GameServer() { return m_pGameServer; }
@@ -102,9 +182,16 @@ public:
 	void Init(CGameContext *pGameServer);
 	void Tick();
 
-	void InitPlayerMap(int ClientId, CSixupCfg SixupCfg = CSixupCfg()) { m_aMap[ClientId].InitPlayer(SixupCfg); }
-	void UpdateTeamsState(int ClientId) { m_aMap[ClientId].m_UpdateTeamsState = true; }
-	void ForceInsertPlayer(int Insert, int ClientId) { m_aMap[ClientId].InsertNextEmptyOrReplace(Insert); }
+	void InitPlayerMap(int ClientId, CSixupCfg SixupCfg = CSixupCfg()) { m_vMaps[ClientId].InitPlayer(SixupCfg); }
+	void ClearPlayerMap(int ClientId) { m_vMaps[ClientId].Clear(); }
+	void UpdateTeamsState(int ClientId) { m_vMaps[ClientId].m_UpdateTeamsState = true; }
+	void ForceInsertPlayer(int Insert, int ClientId) { m_vMaps[ClientId].InsertNextEmptyOrReplace(Insert); }
+	void OnClientDrop(int ClientId);
+
+	const std::vector<CViewer> &Viewers(int ClientId) const { return m_vvViewers[ClientId]; }
+	void OnTeamChange(int ClientId);
+	int TeamNumber(int Team, int ClientId) const;
+	void UpdateTeamNumbers(int ClientId, int *pNumbers) { m_vMaps[ClientId].UpdateTeamNumbers(pNumbers); }
 
 	enum class ESeeOthersInd
 	{

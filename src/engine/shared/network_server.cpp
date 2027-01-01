@@ -6,6 +6,7 @@
 
 #include <base/dbg.h>
 #include <base/hash_ctxt.h>
+#include <base/log.h>
 #include <base/math.h>
 #include <base/net.h>
 #include <base/secure.h>
@@ -14,6 +15,10 @@
 #include <engine/shared/compression.h>
 #include <engine/shared/packer.h>
 #include <engine/shared/protocol.h>
+#include <engine/shared/worker_threads.h>
+
+#include <algorithm>
+#include <limits>
 
 const int g_DummyMapCrc = 0x6AF73DAF;
 const unsigned char g_aDummyMapData[] = {
@@ -56,7 +61,7 @@ bool CNetServer::Open(NETADDR BindAddr, CNetBan *pNetBan, int MaxClients, int Ma
 	m_Address = BindAddr;
 	m_pNetBan = pNetBan;
 
-	m_MaxClients = std::clamp(MaxClients, 1, (int)NET_MAX_CLIENTS);
+	m_vSlots = std::vector<CSlot>(std::clamp(MaxClients, 1, (int)NET_MAX_CLIENTS));
 	m_MaxClientsPerIp = MaxClientsPerIp;
 
 	m_VConnNum = 0;
@@ -64,8 +69,10 @@ bool CNetServer::Open(NETADDR BindAddr, CNetBan *pNetBan, int MaxClients, int Ma
 
 	secure_random_fill(m_aSecurityTokenSeed, sizeof(m_aSecurityTokenSeed));
 
-	for(auto &Slot : m_aSlots)
+	for(auto &Slot : m_vSlots)
 		Slot.m_Connection.Init(m_Socket, true);
+	for(size_t Slot = 0; Slot < m_vSlots.size(); Slot++)
+		m_FreeSlots.insert(Slot);
 
 	return true;
 }
@@ -94,6 +101,7 @@ void CNetServer::Close()
 	{
 		return;
 	}
+	m_Receiver.Stop();
 	net_udp_close(m_Socket);
 	m_Socket = nullptr;
 }
@@ -105,7 +113,8 @@ void CNetServer::Drop(int ClientId, const char *pReason)
 	if(m_pfnDelClient)
 		m_pfnDelClient(ClientId, pReason, m_pUser);
 
-	m_aSlots[ClientId].m_Connection.Disconnect(pReason);
+	OnSlotFreed(ClientId);
+	m_vSlots[ClientId].m_Connection.Disconnect(pReason);
 }
 
 void CNetServer::Update()
@@ -120,14 +129,24 @@ void CNetServer::Update()
 		m_NumBanReplies = 0;
 	}
 
-	for(int i = 0; i < MaxClients(); i++)
+	const bool ManyClients = MaxClients() > NET_DEFAULT_MAX_CLIENTS;
+	if(ManyClients && Now < m_LastConnectionUpdate + time_freq() / 100)
+		return;
+	m_LastConnectionUpdate = Now;
+
+	const int NumParts = ManyClients ? 4 : 1;
+	int NumDropsLeft = ManyClients ? 8 : MaxClients();
+	m_ConnectionUpdatePart = (m_ConnectionUpdatePart + 1) % NumParts;
+	for(int i = MaxClients() * m_ConnectionUpdatePart / NumParts; i < MaxClients() * (m_ConnectionUpdatePart + 1) / NumParts; i++)
 	{
-		m_aSlots[i].m_Connection.Update();
-		if(m_aSlots[i].m_Connection.State() == CNetConnection::EState::ERROR &&
-			(!m_aSlots[i].m_Connection.m_TimeoutProtected ||
-				!m_aSlots[i].m_Connection.m_TimeoutSituation))
+		m_vSlots[i].m_Connection.Update();
+		if(NumDropsLeft > 0 &&
+			m_vSlots[i].m_Connection.State() == CNetConnection::EState::ERROR &&
+			(!m_vSlots[i].m_Connection.m_TimeoutProtected ||
+				!m_vSlots[i].m_Connection.m_TimeoutSituation))
 		{
-			Drop(i, m_aSlots[i].m_Connection.ErrorString());
+			Drop(i, m_vSlots[i].m_Connection.ErrorString());
+			NumDropsLeft--;
 		}
 	}
 }
@@ -140,8 +159,8 @@ void CNetServer::EndFlushBatch()
 		if(!m_aFlushPending[ClientId])
 			continue;
 		m_aFlushPending[ClientId] = false;
-		if(m_aSlots[ClientId].m_Connection.State() == CNetConnection::EState::ONLINE)
-			m_aSlots[ClientId].m_Connection.Flush();
+		if(m_vSlots[ClientId].m_Connection.State() == CNetConnection::EState::ONLINE)
+			m_vSlots[ClientId].m_Connection.Flush();
 	}
 }
 
@@ -177,37 +196,29 @@ void CNetServer::SendControl(NETADDR &Addr, int ControlMsg, const void *pExtra, 
 	CNetBase::SendControlMsg(m_Socket, &Addr, 0, ControlMsg, pExtra, ExtraSize, SecurityToken);
 }
 
-int CNetServer::NumClientsWithAddr(NETADDR Addr)
+const std::vector<int> &CNetServer::ClientsWithAddr(const NETADDR &Addr) const
 {
-	int FoundAddr = 0;
-	for(int i = 0; i < MaxClients(); ++i)
-	{
-		if(m_aSlots[i].m_Connection.State() == CNetConnection::EState::OFFLINE ||
-			(m_aSlots[i].m_Connection.State() == CNetConnection::EState::ERROR &&
-				(!m_aSlots[i].m_Connection.m_TimeoutProtected ||
-					!m_aSlots[i].m_Connection.m_TimeoutSituation)))
-			continue;
-
-		if(!net_addr_comp_noport(&Addr, m_aSlots[i].m_Connection.PeerAddress()))
-			FoundAddr++;
-	}
-
-	return FoundAddr;
+	static const std::vector<int> s_vNoClients;
+	NETADDR Ip = Addr;
+	Ip.port = 0;
+	const auto SlotsByIp = m_SlotsByIp.find(Ip);
+	return SlotsByIp == m_SlotsByIp.end() ? s_vNoClients : SlotsByIp->second;
 }
 
-bool CNetServer::HasTimedOutClientWithAddr(NETADDR Addr)
+int CNetServer::NumClientsWithAddr(const NETADDR &Addr) const
 {
-	for(int i = 0; i < MaxClients(); ++i)
-	{
-		if(m_aSlots[i].m_Connection.State() == CNetConnection::EState::ERROR &&
-			m_aSlots[i].m_Connection.m_TimeoutProtected &&
-			m_aSlots[i].m_Connection.m_TimeoutSituation &&
-			!net_addr_comp_noport(&Addr, m_aSlots[i].m_Connection.PeerAddress()))
-		{
-			return true;
-		}
-	}
-	return false;
+	return std::ranges::count_if(ClientsWithAddr(Addr), [this](int Slot) {
+		const CNetConnection &Connection = m_vSlots[Slot].m_Connection;
+		return Connection.State() != CNetConnection::EState::ERROR || (Connection.m_TimeoutProtected && Connection.m_TimeoutSituation);
+	});
+}
+
+bool CNetServer::HasTimedOutClientWithAddr(const NETADDR &Addr) const
+{
+	return std::ranges::any_of(ClientsWithAddr(Addr), [this](int Slot) {
+		const CNetConnection &Connection = m_vSlots[Slot].m_Connection;
+		return Connection.State() == CNetConnection::EState::ERROR && Connection.m_TimeoutProtected && Connection.m_TimeoutSituation;
+	});
 }
 
 bool CNetServer::Connlimit(NETADDR Addr)
@@ -282,40 +293,32 @@ int CNetServer::TryAcceptClient(NETADDR &Addr, SECURITY_TOKEN SecurityToken, int
 			return -1; // failed to add client
 		}
 
-		Slot = -1;
-		for(int i = 0; i < MaxClients(); i++)
-		{
-			if(m_aSlots[i].m_Connection.State() == CNetConnection::EState::OFFLINE)
-			{
-				Slot = i;
-				break;
-			}
-		}
-
-		if(Slot == -1)
+		if(m_FreeSlots.empty())
 		{
 			const char aFullMsg[] = "This server is full";
 			CNetBase::SendControlMsg(m_Socket, &Addr, 0, NET_CTRLMSG_CLOSE, aFullMsg, sizeof(aFullMsg), SecurityToken, Sixup);
 
 			return -1; // failed to add client
 		}
+		Slot = *m_FreeSlots.begin();
+		OnSlotUsed(Slot, Addr);
 	}
 
 	// init connection slot
-	m_aSlots[Slot].m_Connection.DirectInit(Addr, SecurityToken, Token, Sixup);
+	m_vSlots[Slot].m_Connection.DirectInit(Addr, SecurityToken, Token, Sixup);
 
 	if(VanillaAuth)
 	{
 		// client sequence is unknown if the auth was done
 		// connection-less
-		m_aSlots[Slot].m_Connection.SetUnknownSeq();
+		m_vSlots[Slot].m_Connection.SetUnknownSeq();
 		// correct sequence
-		m_aSlots[Slot].m_Connection.SetSequence(6);
+		m_vSlots[Slot].m_Connection.SetSequence(6);
 	}
 
 	if(g_Config.m_Debug)
 	{
-		dbg_msg("security", "client accepted %s", m_aSlots[Slot].m_Connection.PeerAddressString(true).data());
+		dbg_msg("security", "client accepted %s", m_vSlots[Slot].m_Connection.PeerAddressString(true).data());
 	}
 
 	if(Reconnect)
@@ -358,8 +361,8 @@ void CNetServer::OnPreConnMsg(NETADDR &Addr, CNetPacketConstruct &Packet, int Sl
 {
 	bool IsCtrl = Packet.m_Flags & NET_PACKETFLAG_CONTROL;
 	int CtrlMsg = Packet.m_aChunkData[0];
-	const bool NewAuthOrRejoin = Slot == -1 || m_aSlots[Slot].m_Connection.SecurityToken() == NET_SECURITY_TOKEN_UNKNOWN ||
-				     (IsCtrl && m_aSlots[Slot].m_Connection.SecurityToken() == NET_SECURITY_TOKEN_UNSUPPORTED);
+	const bool NewAuthOrRejoin = Slot == -1 || m_vSlots[Slot].m_Connection.SecurityToken() == NET_SECURITY_TOKEN_UNKNOWN ||
+				     (IsCtrl && m_vSlots[Slot].m_Connection.SecurityToken() == NET_SECURITY_TOKEN_UNSUPPORTED);
 	if(!NewAuthOrRejoin)
 		return;
 
@@ -397,7 +400,7 @@ void CNetServer::OnPreConnMsg(NETADDR &Addr, CNetPacketConstruct &Packet, int Sl
 					dbg_msg("security", "client %d wants to reconnect (vanilla)", Slot);
 
 				// Invalidate token for this connection to accept token in `NETMSG_INPUT` later
-				m_aSlots[Slot].m_Connection.m_SecurityToken = NET_SECURITY_TOKEN_UNKNOWN;
+				m_vSlots[Slot].m_Connection.m_SecurityToken = NET_SECURITY_TOKEN_UNKNOWN;
 			}
 
 			// simulate accept
@@ -597,16 +600,39 @@ int CNetServer::OnSixupCtrlMsg(NETADDR &Addr, CNetChunk *pChunk, int ControlMsg,
 
 int CNetServer::GetClientSlot(const NETADDR &Addr)
 {
-	for(int i = 0; i < MaxClients(); i++)
-	{
-		if(m_aSlots[i].m_Connection.State() != CNetConnection::EState::OFFLINE &&
-			m_aSlots[i].m_Connection.State() != CNetConnection::EState::ERROR &&
-			net_addr_comp(m_aSlots[i].m_Connection.PeerAddress(), &Addr) == 0)
-		{
-			return i;
-		}
-	}
-	return -1;
+	const auto SlotByAddr = m_SlotsByAddr.find(Addr);
+	if(SlotByAddr == m_SlotsByAddr.end())
+		return -1;
+
+	const CNetConnection::EState State = m_vSlots[SlotByAddr->second].m_Connection.State();
+	return State != CNetConnection::EState::OFFLINE && State != CNetConnection::EState::ERROR ? SlotByAddr->second : -1;
+}
+
+void CNetServer::OnSlotUsed(int Slot, const NETADDR &Addr)
+{
+	NETADDR Ip = Addr;
+	Ip.port = 0;
+	m_FreeSlots.erase(Slot);
+	m_SlotsByAddr[Addr] = Slot;
+	m_SlotsByIp[Ip].push_back(Slot);
+}
+
+void CNetServer::OnSlotFreed(int Slot)
+{
+	if(m_FreeSlots.contains(Slot))
+		return;
+
+	NETADDR Ip = *ClientAddr(Slot);
+	const auto SlotByAddr = m_SlotsByAddr.find(Ip);
+	if(SlotByAddr != m_SlotsByAddr.end() && SlotByAddr->second == Slot)
+		m_SlotsByAddr.erase(SlotByAddr);
+
+	Ip.port = 0;
+	const auto SlotsByIp = m_SlotsByIp.find(Ip);
+	std::erase(SlotsByIp->second, Slot);
+	if(SlotsByIp->second.empty())
+		m_SlotsByIp.erase(SlotsByIp);
+	m_FreeSlots.insert(Slot);
 }
 
 static bool IsDDNetControlMsg(const CNetPacketConstruct *pPacket)
@@ -628,6 +654,144 @@ static bool IsDDNetControlMsg(const CNetPacketConstruct *pPacket)
 	return false;
 }
 
+void CNetServer::StartReceiver()
+{
+	constexpr int BufferSize = 8 * 1024 * 1024;
+	if(!net_set_buffer_size(m_Socket, BufferSize))
+	{
+		log_warn("server", "The operating system does not allow large socket buffers, packets can get lost if there are many players. "
+				   "Increase the limits to %d bytes, on Linux these are net.core.rmem_max and net.core.wmem_max.",
+			BufferSize);
+	}
+	m_Receiver.Start(m_Socket);
+}
+
+void CNetServer::Wait(std::chrono::nanoseconds Duration)
+{
+	if(HasReceiver())
+		m_Receiver.Wait(Duration);
+	else
+		net_socket_read_wait(m_Socket, Duration);
+}
+
+void CNetServer::HandleParallel(CWorkerThreads &WorkerThreads, const FCanHandleChunk &CanHandleChunk, const FHandleChunk &HandleChunk)
+{
+	m_vHasUnhandledPacket.assign(MaxClients() + 1, false);
+	m_vNumReceivedChunks.assign(MaxClients() + 1, 0);
+	m_vHasUnhandledPacket[MaxClients()] = true;
+
+	m_Receiver.TakePackets(m_ReceivedPackets);
+	m_NextReceivedPacket = 0;
+	const std::vector<CReceivedPackets::CPacket> &vPackets = m_ReceivedPackets.m_vPackets;
+	m_vReceivedPacketSlots.resize(vPackets.size());
+	m_vIsReceivedPacketHandled.assign(vPackets.size(), false);
+	WorkerThreads.Run(vPackets.size(), 64, [&](int First, int Last, int Thread) {
+		for(int i = First; i < Last; i++)
+		{
+			const int Slot = GetClientSlot(vPackets[i].m_Addr);
+			m_vReceivedPacketSlots[i] = Slot == -1 ? MaxClients() : Slot;
+		}
+	});
+
+	const int MaxPackets = g_Config.m_SvMaxPacketsPerRecv == 0 ? std::numeric_limits<int>::max() : g_Config.m_SvMaxPacketsPerRecv;
+	const int MaxClientChunks = MaxPackets / 8 + 1;
+	m_RecvDeadline = time_get_impl() + time_freq() / 20;
+
+	constexpr int NumGroups = 64;
+	const int ChunkSize = vPackets.size() <= 64 ? NumGroups : 1;
+	WorkerThreads.Run(NumGroups, ChunkSize, [&](int First, int Last, int Thread) {
+		for(size_t i = 0; i < vPackets.size(); i++)
+		{
+			const int Slot = m_vReceivedPacketSlots[i];
+			if(Slot % NumGroups < First || Slot % NumGroups >= Last)
+				continue;
+			const bool IsClient = Slot != MaxClients();
+			unsigned char *pData = &m_ReceivedPackets.m_vData[vPackets[i].m_Offset];
+			const int Flags = CNetBase::UnpackPacketFlags(pData, vPackets[i].m_Size).value_or(NET_PACKETFLAG_CONNLESS);
+			m_vNumReceivedChunks[Slot] += IsClient && (Flags & NET_PACKETFLAG_CONNLESS) == 0 ? std::max<int>(pData[2], 1) : 1;
+			const bool TooMany = m_vNumReceivedChunks[Slot] > (IsClient ? MaxClientChunks : MaxPackets);
+			if(!TooMany && m_vHasUnhandledPacket[Slot])
+				continue;
+			if(TooMany || HandlePacketParallel(vPackets[i], Slot, CanHandleChunk, HandleChunk))
+				m_vIsReceivedPacketHandled[i] = true;
+			else
+				m_vHasUnhandledPacket[Slot] = true;
+		}
+	});
+}
+
+bool CNetServer::HandlePacketParallel(const CReceivedPackets::CPacket &Packet, int Slot, const FCanHandleChunk &CanHandleChunk, const FHandleChunk &HandleChunk)
+{
+	CNetConnection &Connection = m_vSlots[Slot].m_Connection;
+	if(Connection.State() != CNetConnection::EState::ONLINE ||
+		Connection.m_Sixup ||
+		Connection.SecurityToken() == NET_SECURITY_TOKEN_UNKNOWN)
+	{
+		return false;
+	}
+
+	NETADDR Addr = Packet.m_Addr;
+	char aBanInfo[128];
+	if(NetBan() && NetBan()->IsBanned(&Addr, aBanInfo, sizeof(aBanInfo)))
+		return false;
+
+	CNetPacketConstruct Construct;
+	bool Sixup = false;
+	SECURITY_TOKEN Token = NET_SECURITY_TOKEN_UNKNOWN;
+	SECURITY_TOKEN ResponseToken;
+	if(CNetBase::UnpackPacket(&m_ReceivedPackets.m_vData[Packet.m_Offset], Packet.m_Size, &Construct, Sixup, true, &Token, &ResponseToken, nullptr) != 0 ||
+		Sixup ||
+		(Construct.m_Flags & (NET_PACKETFLAG_CONNLESS | NET_PACKETFLAG_CONTROL)) != 0 ||
+		Construct.m_NumChunks != 1 ||
+		Construct.m_DataSize < 2)
+	{
+		return false;
+	}
+
+	CNetChunkHeader Header;
+	const unsigned char *pData = Header.Unpack(Construct.m_aChunkData);
+	if((Header.m_Flags & NET_CHUNKFLAG_VITAL) != 0 || pData + Header.m_Size > Construct.m_aChunkData + Construct.m_DataSize)
+		return false;
+
+	CNetChunk Chunk;
+	Chunk.m_ClientId = Slot;
+	Chunk.m_Address = Addr;
+	Chunk.m_Flags = Header.m_Flags;
+	Chunk.m_DataSize = Header.m_Size;
+	Chunk.m_pData = pData;
+	if(!CanHandleChunk(Chunk))
+		return false;
+
+	if(Connection.Feed(&Construct, &Addr, Token, ResponseToken) &&
+		pData + Header.m_Size <= Construct.m_aChunkData + Construct.m_DataSize)
+	{
+		HandleChunk(Chunk, Packet.m_Time);
+	}
+	return true;
+}
+
+int CNetServer::RecvPacket(NETADDR *pAddr, unsigned char **ppData)
+{
+	if(!HasReceiver())
+	{
+		m_RecvTime = time_get();
+		return net_udp_recv(m_Socket, pAddr, ppData);
+	}
+
+	while(m_NextReceivedPacket < m_ReceivedPackets.m_vPackets.size())
+	{
+		const size_t Index = m_NextReceivedPacket++;
+		if(m_vIsReceivedPacketHandled[Index])
+			continue;
+		const CReceivedPackets::CPacket &Packet = m_ReceivedPackets.m_vPackets[Index];
+		m_RecvTime = Packet.m_Time;
+		*pAddr = Packet.m_Addr;
+		*ppData = &m_ReceivedPackets.m_vData[Packet.m_Offset];
+		return Packet.m_Size;
+	}
+	return 0;
+}
+
 /*
 	TODO: chopp up this function into smaller working parts
 */
@@ -641,7 +805,7 @@ int CNetServer::Recv(CNetChunk *pChunk, SECURITY_TOKEN *pResponseToken)
 			// Only return the pending packet if the client is
 			// still available, the caller might have dropped them
 			// in response to the previous chunk.
-			if(m_aSlots[pChunk->m_ClientId].m_Connection.State() != CNetConnection::EState::OFFLINE)
+			if(m_vSlots[pChunk->m_ClientId].m_Connection.State() != CNetConnection::EState::OFFLINE)
 			{
 				return 1;
 			}
@@ -653,7 +817,7 @@ int CNetServer::Recv(CNetChunk *pChunk, SECURITY_TOKEN *pResponseToken)
 
 		// Stop draining the socket once this batch's budget is used up, otherwise traffic
 		// arriving faster than it can be processed keeps this loop from ever returning.
-		if(g_Config.m_SvMaxPacketsPerRecv != 0 && m_NumRecvPackets >= g_Config.m_SvMaxPacketsPerRecv)
+		if(HasReceiver() ? time_get_impl() > m_RecvDeadline : g_Config.m_SvMaxPacketsPerRecv != 0 && m_NumRecvPackets >= g_Config.m_SvMaxPacketsPerRecv)
 		{
 			break;
 		}
@@ -661,7 +825,7 @@ int CNetServer::Recv(CNetChunk *pChunk, SECURITY_TOKEN *pResponseToken)
 		// TODO: empty the recvinfo
 		NETADDR Addr;
 		unsigned char *pData;
-		int Bytes = net_udp_recv(m_Socket, &Addr, &pData);
+		int Bytes = RecvPacket(&Addr, &pData);
 
 		// no more packets for now
 		if(Bytes <= 0)
@@ -692,7 +856,7 @@ int CNetServer::Recv(CNetChunk *pChunk, SECURITY_TOKEN *pResponseToken)
 
 		SECURITY_TOKEN Token;
 		int Slot = (*Flags & NET_PACKETFLAG_CONNLESS) == 0 ? GetClientSlot(Addr) : -1;
-		bool Sixup = Slot != -1 && m_aSlots[Slot].m_Connection.m_Sixup;
+		bool Sixup = Slot != -1 && m_vSlots[Slot].m_Connection.m_Sixup;
 
 		// Decompressing costs far more than everything else done per packet, so only do it
 		// for packets that can still turn out to be authentic. In 0.7 the security token is
@@ -712,7 +876,7 @@ int CNetServer::Recv(CNetChunk *pChunk, SECURITY_TOKEN *pResponseToken)
 		{
 			AllowDecompression =
 				Bytes >= NET_PACKETHEADERSIZE + (int)sizeof(SECURITY_TOKEN) &&
-				ToSecurityToken(pData + NET_PACKETHEADERSIZE) == m_aSlots[Slot].m_Connection.m_Token;
+				ToSecurityToken(pData + NET_PACKETHEADERSIZE) == m_vSlots[Slot].m_Connection.m_Token;
 		}
 		else
 		{
@@ -770,11 +934,11 @@ int CNetServer::Recv(CNetChunk *pChunk, SECURITY_TOKEN *pResponseToken)
 				OnPreConnMsg(Addr, m_RecvBuffer, Slot);
 			}
 
-			if(Slot != -1 && m_aSlots[Slot].m_Connection.Feed(&m_RecvBuffer, &Addr, Token, *pResponseToken))
+			if(Slot != -1 && m_vSlots[Slot].m_Connection.Feed(&m_RecvBuffer, &Addr, Token, *pResponseToken))
 			{
 				if(!Control && m_RecvBuffer.m_DataSize > 0 && m_RecvBuffer.m_NumChunks > 0)
 				{
-					m_PacketChunkUnpacker.FeedPacket(Addr, m_RecvBuffer, &m_aSlots[Slot].m_Connection, Slot);
+					m_PacketChunkUnpacker.FeedPacket(Addr, m_RecvBuffer, &m_vSlots[Slot].m_Connection, Slot);
 				}
 			}
 		}
@@ -803,14 +967,14 @@ int CNetServer::Send(CNetChunk *pChunk)
 		if(pChunk->m_Flags & NETSENDFLAG_VITAL)
 			Flags = NET_CHUNKFLAG_VITAL;
 
-		if(m_aSlots[pChunk->m_ClientId].m_Connection.QueueChunk(Flags, pChunk->m_DataSize, pChunk->m_pData) == 0)
+		if(m_vSlots[pChunk->m_ClientId].m_Connection.QueueChunk(Flags, pChunk->m_DataSize, pChunk->m_pData) == 0)
 		{
 			if(pChunk->m_Flags & NETSENDFLAG_FLUSH)
 			{
 				if(m_FlushBatch)
 					m_aFlushPending[pChunk->m_ClientId] = true;
 				else
-					m_aSlots[pChunk->m_ClientId].m_Connection.Flush();
+					m_vSlots[pChunk->m_ClientId].m_Connection.Flush();
 			}
 		}
 	}
@@ -832,26 +996,29 @@ void CNetServer::SetMaxClientsPerIp(int Max)
 
 bool CNetServer::HasErrored(int ClientId)
 {
-	return m_aSlots[ClientId].m_Connection.State() == CNetConnection::EState::ERROR;
+	return m_vSlots[ClientId].m_Connection.State() == CNetConnection::EState::ERROR;
 }
 
 void CNetServer::ResumeOldConnection(int ClientId, int OrigId)
 {
-	m_aSlots[ClientId].m_Connection.ResumeConnection(ClientAddr(OrigId), m_aSlots[OrigId].m_Connection.SeqSequence(), m_aSlots[OrigId].m_Connection.AckSequence(), m_aSlots[OrigId].m_Connection.SecurityToken(), m_aSlots[OrigId].m_Connection.ResendBuffer(), m_aSlots[OrigId].m_Connection.m_Sixup);
-	m_aSlots[OrigId].m_Connection.Reset();
+	OnSlotFreed(ClientId);
+	OnSlotFreed(OrigId);
+	OnSlotUsed(ClientId, *ClientAddr(OrigId));
+	m_vSlots[ClientId].m_Connection.ResumeConnection(ClientAddr(OrigId), m_vSlots[OrigId].m_Connection.SeqSequence(), m_vSlots[OrigId].m_Connection.AckSequence(), m_vSlots[OrigId].m_Connection.SecurityToken(), m_vSlots[OrigId].m_Connection.ResendBuffer(), m_vSlots[OrigId].m_Connection.m_Sixup);
+	m_vSlots[OrigId].m_Connection.Reset();
 }
 
 void CNetServer::IgnoreTimeouts(int ClientId)
 {
-	m_aSlots[ClientId].m_Connection.m_TimeoutProtected = true;
+	m_vSlots[ClientId].m_Connection.m_TimeoutProtected = true;
 }
 
 void CNetServer::ResetErrorString(int ClientId)
 {
-	m_aSlots[ClientId].m_Connection.ResetErrorString();
+	m_vSlots[ClientId].m_Connection.ResetErrorString();
 }
 
 const char *CNetServer::ErrorString(int ClientId)
 {
-	return m_aSlots[ClientId].m_Connection.ErrorString();
+	return m_vSlots[ClientId].m_Connection.ErrorString();
 }

@@ -37,15 +37,11 @@ void CPickup::Tick()
 	Move();
 
 	// Check if a player intersected us
-	CEntity *apEnts[MAX_CLIENTS];
-	int Num = GameWorld()->FindEntities(m_Pos, GetProximityRadius() + ms_CollisionExtraSize, apEnts, MAX_CLIENTS, CGameWorld::ENTTYPE_CHARACTER);
-	for(int i = 0; i < Num; ++i)
+	for(CCharacter *pChr : GameWorld()->CharactersInRange(m_Pos, GetProximityRadius() + ms_CollisionExtraSize, -1))
 	{
-		auto *pChr = static_cast<CCharacter *>(apEnts[i]);
-
 		if(pChr && pChr->IsAlive())
 		{
-			if(m_Layer == LAYER_SWITCH && m_Number > 0 && !Switchers()[m_Number].m_aStatus[pChr->Team()])
+			if(m_Layer == LAYER_SWITCH && m_Number > 0 && !Switchers()[m_Number].m_vStatus[pChr->Team()])
 				continue;
 			bool Sound = false;
 			// player picked us up, is someone was hooking us, let them go
@@ -57,7 +53,7 @@ void CPickup::Tick()
 				break;
 
 			case POWERUP_ARMOR:
-				if(pChr->Team() == TEAM_SUPER)
+				if(pChr->Team() == GameServer()->TeamSuper())
 					continue;
 				for(int j = WEAPON_SHOTGUN; j < NUM_WEAPONS; j++)
 				{
@@ -81,7 +77,7 @@ void CPickup::Tick()
 				break;
 
 			case POWERUP_ARMOR_SHOTGUN:
-				if(pChr->Team() == TEAM_SUPER)
+				if(pChr->Team() == GameServer()->TeamSuper())
 					continue;
 				if(pChr->GetWeaponGot(WEAPON_SHOTGUN))
 				{
@@ -95,7 +91,7 @@ void CPickup::Tick()
 				break;
 
 			case POWERUP_ARMOR_GRENADE:
-				if(pChr->Team() == TEAM_SUPER)
+				if(pChr->Team() == GameServer()->TeamSuper())
 					continue;
 				if(pChr->GetWeaponGot(WEAPON_GRENADE))
 				{
@@ -109,7 +105,7 @@ void CPickup::Tick()
 				break;
 
 			case POWERUP_ARMOR_NINJA:
-				if(pChr->Team() == TEAM_SUPER)
+				if(pChr->Team() == GameServer()->TeamSuper())
 					continue;
 				pChr->SetNinjaActivationDir(vec2(0, 0));
 				pChr->SetNinjaActivationTick(-500);
@@ -117,7 +113,7 @@ void CPickup::Tick()
 				break;
 
 			case POWERUP_ARMOR_LASER:
-				if(pChr->Team() == TEAM_SUPER)
+				if(pChr->Team() == GameServer()->TeamSuper())
 					continue;
 				if(pChr->GetWeaponGot(WEAPON_LASER))
 				{
@@ -161,6 +157,18 @@ void CPickup::Tick()
 	}
 }
 
+bool CPickup::TickWithoutEffects()
+{
+	const vec2 OldPos = m_Pos;
+	const vec2 OldCore = m_Core;
+	Move();
+	if(GameWorld()->FindEntities(m_Pos, GetProximityRadius() + ms_CollisionExtraSize, nullptr, 1, CGameWorld::ENTTYPE_CHARACTER) == 0)
+		return true;
+	m_Pos = OldPos;
+	m_Core = OldCore;
+	return false;
+}
+
 void CPickup::TickPaused()
 {
 }
@@ -181,7 +189,7 @@ void CPickup::Snap(int SnappingClient)
 			pChar = GameServer()->GetPlayerChar(GameServer()->m_apPlayers[SnappingClient]->SpectatorId());
 
 		int Tick = (Server()->Tick() % Server()->TickSpeed()) % 11;
-		if(pChar && pChar->IsAlive() && m_Layer == LAYER_SWITCH && m_Number > 0 && !Switchers()[m_Number].m_aStatus[pChar->Team()] && !Tick)
+		if(pChar && pChar->IsAlive() && m_Layer == LAYER_SWITCH && m_Number > 0 && !Switchers()[m_Number].m_vStatus[pChar->Team()] && !Tick)
 			return;
 	}
 
@@ -194,5 +202,7 @@ void CPickup::Move()
 	{
 		GameServer()->Collision()->MoverSpeed(m_Pos.x, m_Pos.y, &m_Core);
 		m_Pos += m_Core;
+		if(m_Core != vec2(0.0f, 0.0f))
+			GameWorld()->OnPickupsChanged();
 	}
 }

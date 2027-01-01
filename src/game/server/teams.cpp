@@ -19,6 +19,7 @@
 #include <game/server/interactions.h>
 #include <game/team_state.h>
 
+#include <algorithm>
 #include <bitset>
 
 CGameTeams::CGameTeams(CGameContext *pGameContext) :
@@ -29,9 +30,9 @@ CGameTeams::CGameTeams(CGameContext *pGameContext) :
 
 void CGameTeams::Reset()
 {
-	m_Core.Reset();
+	m_Core.Reset(Server()->MaxClients());
 	UpdateLegacyTeamMap();
-	for(int i = 0; i < MAX_CLIENTS; ++i)
+	for(int i = 0; i < Server()->MaxClients(); ++i)
 	{
 		m_aTeeStarted[i] = false;
 		m_aTeeFinished[i] = false;
@@ -39,7 +40,12 @@ void CGameTeams::Reset()
 		SendTeamsState(i);
 	}
 
-	for(int i = 0; i < NUM_DDRACE_TEAMS; ++i)
+	for(int i = 0; i < m_Core.m_NumDDRaceTeams; ++i)
+		m_avMembers[i].clear();
+	for(int i = 0; i < Server()->MaxClients(); ++i)
+		m_avMembers[m_Core.Team(i)].push_back(i);
+
+	for(int i = 0; i < m_Core.m_NumDDRaceTeams; ++i)
 	{
 		m_aTeamState[i] = ETeamState::EMPTY;
 		m_aTeamLocked[i] = false;
@@ -55,18 +61,18 @@ void CGameTeams::Reset()
 void CGameTeams::ResetRoundState(int Team)
 {
 	ResetInvited(Team);
-	if(Team != TEAM_SUPER)
+	if(Team != m_Core.TeamSuper())
 		ResetSwitchers(Team);
 
 	if(!m_pGameContext->PracticeByDefault())
 		m_aPractice[Team] = false;
 	m_aTeamUnfinishableKillTick[Team] = -1;
-	for(int i = 0; i < MAX_CLIENTS; i++)
+	for(int i : m_avMembers[Team])
 	{
-		if(m_Core.Team(i) == Team && GameServer()->m_apPlayers[i])
+		if(GameServer()->m_apPlayers[i])
 		{
 			GameServer()->m_apPlayers[i]->m_VotedForPractice = false;
-			GameServer()->m_apPlayers[i]->m_SwapTargetsClientId = -1;
+			GameServer()->m_aSwapTargets[i] = -1;
 			m_aLastSwap[i] = 0;
 		}
 	}
@@ -76,9 +82,9 @@ void CGameTeams::ResetSwitchers(int Team)
 {
 	for(auto &Switcher : GameServer()->Switchers())
 	{
-		Switcher.m_aStatus[Team] = Switcher.m_Initial;
-		Switcher.m_aEndTick[Team] = 0;
-		Switcher.m_aType[Team] = TILE_SWITCHOPEN;
+		Switcher.m_vStatus[Team] = Switcher.m_Initial;
+		Switcher.m_vEndTick[Team] = 0;
+		Switcher.m_vType[Team] = TILE_SWITCHOPEN;
 	}
 }
 
@@ -93,7 +99,7 @@ void CGameTeams::OnCharacterStart(int ClientId)
 	if((g_Config.m_SvTeam == SV_TEAM_FORCED_SOLO || (m_Core.Team(ClientId) != TEAM_FLOCK && !m_aTeamFlock[m_Core.Team(ClientId)])) && pStartingChar->m_DDRaceState == ERaceState::FINISHED)
 		return;
 	if(g_Config.m_SvTeam != SV_TEAM_FORCED_SOLO &&
-		(m_Core.Team(ClientId) == TEAM_FLOCK || TeamFlock(m_Core.Team(ClientId)) || m_Core.Team(ClientId) == TEAM_SUPER))
+		(m_Core.Team(ClientId) == TEAM_FLOCK || TeamFlock(m_Core.Team(ClientId)) || m_Core.Team(ClientId) == m_Core.TeamSuper()))
 	{
 		if(TeamFlock(m_Core.Team(ClientId)) && (m_aTeamState[m_Core.Team(ClientId)] < ETeamState::STARTED))
 			ChangeTeamState(m_Core.Team(ClientId), ETeamState::STARTED);
@@ -104,10 +110,8 @@ void CGameTeams::OnCharacterStart(int ClientId)
 		return;
 	}
 	bool Waiting = false;
-	for(int i = 0; i < MAX_CLIENTS; ++i)
+	for(int i : m_avMembers[m_Core.Team(ClientId)])
 	{
-		if(m_Core.Team(ClientId) != m_Core.Team(i))
-			continue;
 		CPlayer *pPlayer = GetPlayer(i);
 		if(!pPlayer || !pPlayer->IsPlaying())
 			continue;
@@ -165,33 +169,30 @@ void CGameTeams::OnCharacterStart(int ClientId)
 
 		bool First = true;
 
-		for(int i = 0; i < MAX_CLIENTS; ++i)
+		for(int i : m_avMembers[m_Core.Team(ClientId)])
 		{
-			if(m_Core.Team(ClientId) == m_Core.Team(i))
+			CPlayer *pPlayer = GetPlayer(i);
+			// TODO: THE PROBLEM IS THAT THERE IS NO CHARACTER SO START TIME CAN'T BE SET!
+			if(pPlayer && (pPlayer->IsPlaying() || TeamLocked(m_Core.Team(ClientId))))
 			{
-				CPlayer *pPlayer = GetPlayer(i);
-				// TODO: THE PROBLEM IS THAT THERE IS NO CHARACTER SO START TIME CAN'T BE SET!
-				if(pPlayer && (pPlayer->IsPlaying() || TeamLocked(m_Core.Team(ClientId))))
-				{
-					SetDDRaceState(pPlayer, ERaceState::STARTED);
-					SetStartTime(pPlayer, Tick);
+				SetDDRaceState(pPlayer, ERaceState::STARTED);
+				SetStartTime(pPlayer, Tick);
 
-					if(First)
-						First = false;
-					else
-						str_append(aBuf, ", ");
+				if(First)
+					First = false;
+				else
+					str_append(aBuf, ", ");
 
-					str_append(aBuf, GameServer()->Server()->ClientName(i));
-				}
+				str_append(aBuf, GameServer()->Server()->ClientName(i));
 			}
 		}
 
 		if(g_Config.m_SvTeam != SV_TEAM_FORCED_SOLO && g_Config.m_SvMaxTeamSize != 2 && g_Config.m_SvPauseable)
 		{
-			for(int i = 0; i < MAX_CLIENTS; ++i)
+			for(int i : m_avMembers[m_Core.Team(ClientId)])
 			{
 				CPlayer *pPlayer = GetPlayer(i);
-				if(m_Core.Team(ClientId) == m_Core.Team(i) && pPlayer && (pPlayer->IsPlaying() || TeamLocked(m_Core.Team(ClientId))))
+				if(pPlayer && (pPlayer->IsPlaying() || TeamLocked(m_Core.Team(ClientId))))
 				{
 					GameServer()->SendChatTarget(i, aBuf);
 				}
@@ -202,7 +203,7 @@ void CGameTeams::OnCharacterStart(int ClientId)
 
 void CGameTeams::OnCharacterFinish(int ClientId)
 {
-	if(((m_Core.Team(ClientId) == TEAM_FLOCK || m_aTeamFlock[m_Core.Team(ClientId)]) && g_Config.m_SvTeam != SV_TEAM_FORCED_SOLO) || m_Core.Team(ClientId) == TEAM_SUPER)
+	if(((m_Core.Team(ClientId) == TEAM_FLOCK || m_aTeamFlock[m_Core.Team(ClientId)]) && g_Config.m_SvTeam != SV_TEAM_FORCED_SOLO) || m_Core.Team(ClientId) == m_Core.TeamSuper())
 	{
 		CPlayer *pPlayer = GetPlayer(ClientId);
 		if(pPlayer && pPlayer->IsPlaying())
@@ -230,20 +231,17 @@ void CGameTeams::Tick()
 {
 	int Now = Server()->Tick();
 
-	for(int i = 0; i < MAX_CLIENTS; i++)
+	for(int i = 0; i < Server()->MaxClients(); i++)
 	{
 		CPlayerData *pData = GameServer()->Score()->PlayerData(i);
-		if(!Server()->IsRecording(i))
-			continue;
-
-		if(Now >= pData->m_RecordStopTick && pData->m_RecordStopTick != -1)
+		if(Now >= pData->m_RecordStopTick && pData->m_RecordStopTick != -1 && Server()->IsRecording(i))
 		{
 			Server()->SaveDemo(i, pData->m_RecordFinishTime);
 			pData->m_RecordStopTick = -1;
 		}
 	}
 
-	for(int i = 0; i < TEAM_SUPER; i++)
+	for(int i = 0; i < m_Core.TeamSuper(); i++)
 	{
 		if(m_aTeamUnfinishableKillTick[i] == -1 || m_aTeamState[i] != ETeamState::STARTED_UNFINISHABLE)
 		{
@@ -263,12 +261,16 @@ void CGameTeams::Tick()
 
 	int Frequency = Server()->TickSpeed() * 60;
 	int Remainder = Server()->TickSpeed() * 30;
-	std::bitset<NUM_DDRACE_TEAMS> TeamHasWantedStartTime;
-	for(int i = 0; i < MAX_CLIENTS; i++)
+	std::bitset<SERVER_MAX_DDRACE_TEAMS> TeamHasWantedStartTime;
+	for(int i = 0; i < Server()->MaxClients(); i++)
 	{
-		CCharacter *pChar = GameServer()->m_apPlayers[i] ? GameServer()->m_apPlayers[i]->GetCharacter() : nullptr;
 		int Team = m_Core.Team(i);
-		if(!pChar || m_aTeamState[Team] != ETeamState::STARTED || m_aTeamFlock[Team] || m_aTeeStarted[i] || m_aPractice[m_Core.Team(i)])
+		if(m_aTeamState[Team] != ETeamState::STARTED || m_aTeamFlock[Team] || m_aTeeStarted[i] || m_aPractice[m_Core.Team(i)])
+		{
+			continue;
+		}
+		CCharacter *pChar = GameServer()->m_apPlayers[i] ? GameServer()->m_apPlayers[i]->GetCharacter() : nullptr;
+		if(!pChar)
 		{
 			continue;
 		}
@@ -282,7 +284,7 @@ void CGameTeams::Tick()
 	{
 		return;
 	}
-	for(int i = 0; i < MAX_CLIENTS; i++)
+	for(int i = 0; i < m_Core.TeamSuper(); i++)
 	{
 		if(!TeamHasWantedStartTime.test(i))
 		{
@@ -296,9 +298,9 @@ void CGameTeams::Tick()
 		int NumPlayersNotStarted = 0;
 		char aPlayerNames[256];
 		aPlayerNames[0] = 0;
-		for(int j = 0; j < MAX_CLIENTS; j++)
+		for(int j = 0; j < Server()->MaxClients(); j++)
 		{
-			if(Character(j) && Character(j)->m_DDRaceState == ERaceState::CHEATED)
+			if(Character(j) && Character(j)->m_DDRaceState == ERaceState::CHEATED && (m_Core.Team(j) == i || !Server()->HasManyClients()))
 				TeamHasCheatCharacter = true;
 			if(m_Core.Team(j) == i && !m_aTeeStarted[j])
 			{
@@ -329,21 +331,18 @@ void CGameTeams::CheckTeamFinished(int Team)
 {
 	if(TeamFinished(Team))
 	{
-		CPlayer *apTeamPlayers[MAX_CLIENTS];
+		CPlayer *apTeamPlayers[SERVER_MAX_CLIENTS];
 		unsigned int PlayersCount = 0;
 
-		for(int i = 0; i < MAX_CLIENTS; ++i)
+		for(int i : m_avMembers[Team])
 		{
-			if(Team == m_Core.Team(i))
+			CPlayer *pPlayer = GetPlayer(i);
+			if(pPlayer && pPlayer->IsPlaying())
 			{
-				CPlayer *pPlayer = GetPlayer(i);
-				if(pPlayer && pPlayer->IsPlaying())
-				{
-					m_aTeeStarted[i] = false;
-					m_aTeeFinished[i] = false;
+				m_aTeeStarted[i] = false;
+				m_aTeeFinished[i] = false;
 
-					apTeamPlayers[PlayersCount++] = pPlayer;
-				}
+				apTeamPlayers[PlayersCount++] = pPlayer;
 			}
 		}
 
@@ -392,17 +391,17 @@ bool CGameTeams::CanJoinTeam(int ClientId, int Team, char *pError, int ErrorSize
 {
 	int CurrentTeam = m_Core.Team(ClientId);
 
-	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
+	if(!CheckClientId(ClientId))
 	{
 		str_format(pError, ErrorSize, "Invalid client ID: %d", ClientId);
 		return false;
 	}
-	if(!IsValidTeamNumber(Team) && Team != TEAM_SUPER)
+	if(!IsValidTeamNumber(Team) && Team != m_Core.TeamSuper())
 	{
 		str_format(pError, ErrorSize, "Invalid team number: %d", Team);
 		return false;
 	}
-	if(Team != TEAM_SUPER && m_aTeamState[Team] > ETeamState::OPEN && !m_aPractice[Team] && !m_aTeamFlock[Team])
+	if(Team != m_Core.TeamSuper() && m_aTeamState[Team] > ETeamState::OPEN && !m_aPractice[Team] && !m_aTeamFlock[Team])
 	{
 		str_copy(pError, "This team started already", ErrorSize);
 		return false;
@@ -412,17 +411,22 @@ bool CGameTeams::CanJoinTeam(int ClientId, int Team, char *pError, int ErrorSize
 		str_copy(pError, "You are in this team already", ErrorSize);
 		return false;
 	}
+	if(Team != TEAM_FLOCK && Team != m_Core.TeamSuper() && TeamSize(Team) >= MAX_CLIENTS)
+	{
+		str_format(pError, ErrorSize, "This team already has the maximum allowed size of %d players", MAX_CLIENTS);
+		return false;
+	}
 	if(!Character(ClientId))
 	{
 		str_copy(pError, "You can't change teams while you are dead/a spectator.", ErrorSize);
 		return false;
 	}
-	if(Team == TEAM_SUPER && !Character(ClientId)->IsSuper())
+	if(Team == m_Core.TeamSuper() && !Character(ClientId)->IsSuper())
 	{
 		str_copy(pError, "You can't join super team if you don't have super rights", ErrorSize);
 		return false;
 	}
-	if(Team != TEAM_SUPER && Character(ClientId)->m_DDRaceState != ERaceState::NONE && (m_aTeamState[CurrentTeam] < ETeamState::FINISHED || Team != 0))
+	if(Team != m_Core.TeamSuper() && Character(ClientId)->m_DDRaceState != ERaceState::NONE && (m_aTeamState[CurrentTeam] < ETeamState::FINISHED || Team != 0))
 	{
 		str_copy(pError, "You have started racing already", ErrorSize);
 		return false;
@@ -436,12 +440,12 @@ bool CGameTeams::CanJoinTeam(int ClientId, int Team, char *pError, int ErrorSize
 
 	// you can not join a team which is currently in the process of saving,
 	// because the save-process can fail and then the team is reset into the game
-	if(Team != TEAM_SUPER && GetSaving(Team))
+	if(Team != m_Core.TeamSuper() && GetSaving(Team))
 	{
 		str_copy(pError, "This team is currently saving", ErrorSize);
 		return false;
 	}
-	if(CurrentTeam != TEAM_SUPER && GetSaving(CurrentTeam))
+	if(CurrentTeam != m_Core.TeamSuper() && GetSaving(CurrentTeam))
 	{
 		str_copy(pError, "Your team is currently saving", ErrorSize);
 		return false;
@@ -465,7 +469,7 @@ void CGameTeams::SetForceCharacterTeam(int ClientId, int Team)
 	m_aTeeFinished[ClientId] = false;
 	int OldTeam = m_Core.Team(ClientId);
 
-	if(Team != OldTeam && (OldTeam != TEAM_FLOCK || g_Config.m_SvTeam == SV_TEAM_FORCED_SOLO) && OldTeam != TEAM_SUPER && m_aTeamState[OldTeam] != ETeamState::EMPTY)
+	if(Team != OldTeam && (OldTeam != TEAM_FLOCK || g_Config.m_SvTeam == SV_TEAM_FORCED_SOLO) && OldTeam != m_Core.TeamSuper() && m_aTeamState[OldTeam] != ETeamState::EMPTY)
 	{
 		bool NoElseInOldTeam = TeamSize(OldTeam) <= 1;
 		if(NoElseInOldTeam)
@@ -481,23 +485,36 @@ void CGameTeams::SetForceCharacterTeam(int ClientId, int Team)
 	}
 
 	m_Core.Team(ClientId, Team);
+	std::erase(m_avMembers[OldTeam], ClientId);
+	m_avMembers[Team].insert(std::upper_bound(m_avMembers[Team].begin(), m_avMembers[Team].end(), ClientId), ClientId);
+	m_pGameContext->m_World.UpdateCharacter(ClientId);
 	UpdateLegacyTeamMap();
 
 	if(OldTeam != Team)
 	{
-		for(int LoopClientId = 0; LoopClientId < MAX_CLIENTS; ++LoopClientId)
-			if(GetPlayer(LoopClientId))
-				SendTeamsState(LoopClientId);
+		if(Server()->HasManyClients())
+		{
+			GameServer()->m_PlayerMapping.OnTeamChange(ClientId);
+			SendTeamsState(ClientId);
+			if(Character(ClientId))
+				Character(ClientId)->m_PlacedTick = Server()->Tick();
+		}
+		else
+		{
+			for(int LoopClientId = 0; LoopClientId < Server()->MaxClients(); ++LoopClientId)
+				if(GetPlayer(LoopClientId))
+					SendTeamsState(LoopClientId);
+		}
 
 		if(GetPlayer(ClientId))
 		{
 			GetPlayer(ClientId)->m_VotedForPractice = false;
-			GetPlayer(ClientId)->m_SwapTargetsClientId = -1;
+			GameServer()->m_aSwapTargets[ClientId] = -1;
 		}
 		m_pGameContext->m_World.RemoveEntitiesFromPlayer(ClientId);
 	}
 
-	if(Team != TEAM_SUPER && (m_aTeamState[Team] == ETeamState::EMPTY || (m_aTeamLocked[Team] && !m_aTeamFlock[Team])))
+	if(Team != m_Core.TeamSuper() && (m_aTeamState[Team] == ETeamState::EMPTY || (m_aTeamLocked[Team] && !m_aTeamFlock[Team])))
 	{
 		if(!m_aTeamLocked[Team])
 			ChangeTeamState(Team, ETeamState::OPEN);
@@ -508,16 +525,20 @@ void CGameTeams::SetForceCharacterTeam(int ClientId, int Team)
 
 int CGameTeams::TeamSize(int Team) const
 {
-	if(Team == TEAM_SUPER)
+	if(Team == m_Core.TeamSuper())
 		return -1;
 
-	int Count = 0;
+	return m_avMembers[Team].size();
+}
 
-	for(int i = 0; i < MAX_CLIENTS; ++i)
-		if(m_Core.Team(i) == Team)
-			Count++;
-
-	return Count;
+bool CGameTeams::HasStarted(int Team)
+{
+	if(!IsValidTeamNumber(Team) || m_aTeamFlock[Team] || m_aTeamState[Team] < ETeamState::STARTED || GetSaving(Team))
+		return false;
+	return std::none_of(m_avMembers[Team].begin(), m_avMembers[Team].end(), [&](int ClientId) {
+		CPlayer *pPlayer = GetPlayer(ClientId);
+		return pPlayer && pPlayer->IsPlaying() && GetDDRaceState(pPlayer) == ERaceState::FINISHED;
+	});
 }
 
 void CGameTeams::ChangeTeamState(int Team, ETeamState State)
@@ -527,8 +548,8 @@ void CGameTeams::ChangeTeamState(int Team, ETeamState State)
 
 void CGameTeams::KillTeam(int Team, int NewStrongId, int ExceptId)
 {
-	CClientMask KilledMask;
-	for(int i = 0; i < MAX_CLIENTS; i++)
+	std::vector<int> vKilledIds;
+	for(int i = 0; i < Server()->MaxClients(); i++)
 	{
 		if(m_Core.Team(i) == Team && GameServer()->m_apPlayers[i])
 		{
@@ -536,7 +557,7 @@ void CGameTeams::KillTeam(int Team, int NewStrongId, int ExceptId)
 			if(i != ExceptId)
 			{
 				if(GameServer()->m_apPlayers[i]->GetCharacter())
-					KilledMask.set(i);
+					vKilledIds.push_back(i);
 				GameServer()->m_apPlayers[i]->KillCharacter(WEAPON_SELF, false);
 				if(NewStrongId != -1 && i != NewStrongId)
 				{
@@ -556,18 +577,30 @@ void CGameTeams::KillTeam(int Team, int NewStrongId, int ExceptId)
 	Msg.Pack(&Packer);
 	Server()->SendMsg(&Packer, MSGFLAG_NOSEND, SERVER_DEMO_CLIENT);
 
-	for(int i = 0; i < MAX_CLIENTS; i++)
+	std::bitset<SERVER_MAX_CLIENTS> Receivers;
+	if(Server()->HasManyClients())
 	{
-		if(!Server()->ClientIngame(i))
+		for(const int KilledId : vKilledIds)
+		{
+			for(const CPlayerMapping::CViewer &Viewer : GameServer()->m_PlayerMapping.Viewers(KilledId))
+				Receivers.set(Viewer.m_ClientId);
+		}
+	}
+	else
+	{
+		Receivers.set();
+	}
+
+	for(int i = 0; i < Server()->MaxClients(); i++)
+	{
+		if(!Receivers.test(i) || !Server()->ClientIngame(i))
 			continue;
 		Msg.m_Team = TeamForClient(Team, i);
 		if(Msg.m_Team == TEAM_FLOCK && Team != TEAM_FLOCK)
 		{
 			// The client resets prediction for every tee it thinks is in the killed team.
-			for(int Killed = 0; Killed < MAX_CLIENTS; Killed++)
+			for(const int Killed : vKilledIds)
 			{
-				if(!KilledMask.test(Killed))
-					continue;
 				CNetMsg_Sv_KillMsg KillMsg;
 				KillMsg.m_Killer = Killed;
 				KillMsg.m_Victim = Killed;
@@ -587,20 +620,16 @@ bool CGameTeams::TeamFinished(int Team)
 	{
 		return false;
 	}
-	for(int i = 0; i < MAX_CLIENTS; ++i)
-		if(m_Core.Team(i) == Team && !m_aTeeFinished[i])
+	for(int i : m_avMembers[Team])
+		if(!m_aTeeFinished[i])
 			return false;
 	return true;
 }
 
-CClientMask CGameTeams::TeamMask(int Team, int ExceptId, int Asker, int VersionFlags)
+CEventMask CGameTeams::TeamMask(int Team, int ExceptId, int Asker, int VersionFlags)
 {
-	if(Team == TEAM_SUPER)
-	{
-		if(ExceptId == -1)
-			return CClientMask().set();
-		return CClientMask().set().reset(ExceptId);
-	}
+	if(Team == m_Core.TeamSuper())
+		return CEventMask::AllExcept(ExceptId);
 
 	CPlayer *pAsker = GetPlayer(Asker);
 	CInteractions Interact;
@@ -611,23 +640,7 @@ CClientMask CGameTeams::TeamMask(int Team, int ExceptId, int Asker, int VersionF
 		m_Core.GetSolo(Asker),
 		false,
 		false); // TODO: these false values make little sense
-
-	CClientMask Mask;
-	for(int i = 0; i < MAX_CLIENTS; ++i)
-	{
-		if(i == ExceptId)
-			continue; // Explicitly excluded
-		if(!GetPlayer(i))
-			continue; // Player doesn't exist
-		if(!((Server()->IsSixup(i) && (VersionFlags & CGameContext::FLAG_SIXUP)) ||
-			   (!Server()->IsSixup(i) && (VersionFlags & CGameContext::FLAG_SIX))))
-			continue;
-		if(!Interact.CanSee(GameServer(), i))
-			continue;
-
-		Mask.set(i);
-	}
-	return Mask;
+	return CEventMask(Interact, ExceptId, VersionFlags);
 }
 
 void CGameTeams::SendTeamsState(int ClientId)
@@ -638,18 +651,20 @@ void CGameTeams::SendTeamsState(int ClientId)
 	if(!m_pGameContext->m_apPlayers[ClientId])
 		return;
 
+	int aTeamNumbers[MAX_CLIENTS] = {};
+	if(Server()->HasManyClients())
+		GameServer()->m_PlayerMapping.UpdateTeamNumbers(ClientId, aTeamNumbers);
+
 	CMsgPacker Msg(NETMSGTYPE_SV_TEAMSSTATE);
 	CMsgPacker MsgLegacy(NETMSGTYPE_SV_TEAMSSTATELEGACY);
 
 	bool PlayerMappingRequired = !Server()->ClientSupportsServerMaxClients(ClientId);
+	const int NumClients = PlayerMappingRequired ? Server()->GetMaxClients(ClientId) : MAX_CLIENTS;
 
-	for(unsigned i = 0; i < MAX_CLIENTS; i++)
+	for(int i = 0; i < NumClients; i++)
 	{
 		if(PlayerMappingRequired)
 		{
-			if(i >= (unsigned)Server()->GetMaxClients(ClientId))
-				break;
-
 			// see others selector
 			CPlayerMapping::ESeeOthersInd Indicator = GameServer()->m_PlayerMapping.SeeOthersInd(ClientId, i);
 			if(Indicator != CPlayerMapping::ESeeOthersInd::NONE)
@@ -675,7 +690,7 @@ void CGameTeams::SendTeamsState(int ClientId)
 		if(Server()->ReverseTranslate(TranslatedId, ClientId))
 		{
 			// TeamForClient is also used for the switch state snap and Sv_KillMsgTeam, which have to agree with the teams state
-			Team = TeamForClient(m_Core.Team(TranslatedId), ClientId);
+			Team = Server()->HasManyClients() ? aTeamNumbers[i] : TeamForClient(m_Core.Team(TranslatedId), ClientId);
 		}
 		Msg.AddInt(Team);
 		MsgLegacy.AddInt(Team);
@@ -691,24 +706,27 @@ void CGameTeams::SendTeamsState(int ClientId)
 
 void CGameTeams::UpdateLegacyTeamMap()
 {
+	if(Server()->HasManyClients())
+		return;
+
 	// Clients before VERSION_DDNET_128_TEAMS only know team numbers up to LEGACY_TEAM_SUPER. Only whether
 	// two team numbers are equal matters to a client, so the teams that such a client cannot represent are
 	// renumbered into the team numbers that are currently unused. This keeps collision and hook prediction
 	// correct, at the cost of showing a different team number than the one the player joined.
 	bool aTeamOccupied[NUM_DDRACE_TEAMS] = {};
-	for(int i = 0; i < MAX_CLIENTS; i++)
+	for(int i = 0; i < Server()->MaxClients(); i++)
 		aTeamOccupied[m_Core.Team(i)] = true;
 
 	// teams that the client can represent keep their own number
 	for(int Team = TEAM_FLOCK; Team < LEGACY_TEAM_SUPER; Team++)
 		m_aLegacyTeamMap[Team] = Team;
-	for(int Team = LEGACY_TEAM_SUPER; Team < TEAM_SUPER; Team++)
+	for(int Team = LEGACY_TEAM_SUPER; Team < m_Core.TeamSuper(); Team++)
 		m_aLegacyTeamMap[Team] = TEAM_FLOCK;
-	m_aLegacyTeamMap[TEAM_SUPER] = LEGACY_TEAM_SUPER;
+	m_aLegacyTeamMap[m_Core.TeamSuper()] = LEGACY_TEAM_SUPER;
 
 	// the teams that are left get the numbers that no team is currently using
 	int NextNumber = TEAM_FLOCK + 1;
-	for(int Team = LEGACY_TEAM_SUPER; Team < TEAM_SUPER; Team++)
+	for(int Team = LEGACY_TEAM_SUPER; Team < m_Core.TeamSuper(); Team++)
 	{
 		if(!aTeamOccupied[Team])
 			continue;
@@ -725,6 +743,8 @@ void CGameTeams::UpdateLegacyTeamMap()
 
 int CGameTeams::TeamForClient(int Team, int ClientId) const
 {
+	if(Server()->HasManyClients())
+		return GameServer()->m_PlayerMapping.TeamNumber(Team, ClientId);
 	if(ClientSupportsServerNumTeams(ClientId))
 		return Team;
 	// If the team's slots are not reserved, dont highlight it. Causes mismatch between dummy and main when playermapping is active.
@@ -737,6 +757,11 @@ bool CGameTeams::ClientSupportsServerNumTeams(int ClientId) const
 {
 	const int ClientVersion = GameServer()->GetClientVersion(ClientId);
 	return ClientVersion >= VERSION_DDNET_128_TEAMS;
+}
+
+int CGameTeams::ClientNumTeams(int ClientId) const
+{
+	return ClientSupportsServerNumTeams(ClientId) ? NUM_DDRACE_TEAMS : LEGACY_TEAM_SUPER + 1;
 }
 
 ERaceState CGameTeams::GetDDRaceState(const CPlayer *Player) const
@@ -804,7 +829,7 @@ float *CGameTeams::GetCurrentTimeCp(CPlayer *Player)
 
 void CGameTeams::OnTeamFinish(int Team, CPlayer **Players, unsigned int Size, int TimeTicks, const char *pTimestamp)
 {
-	int aPlayerCids[MAX_CLIENTS];
+	int aPlayerCids[SERVER_MAX_CLIENTS];
 
 	for(unsigned int i = 0; i < Size; i++)
 	{
@@ -816,7 +841,7 @@ void CGameTeams::OnTeamFinish(int Team, CPlayer **Players, unsigned int Size, in
 			char aBuf[512];
 			str_format(aBuf, sizeof(aBuf), "'%s' joined team 0",
 				GameServer()->Server()->ClientName(Players[i]->GetCid()));
-			GameServer()->SendChat(-1, TEAM_ALL, aBuf);
+			GameServer()->SendChatAbout(Players[i]->GetCid(), aBuf);
 		}
 	}
 
@@ -845,7 +870,7 @@ void CGameTeams::OnFinish(CPlayer *pPlayer, int TimeTicks, const char *pTimestam
 	if(g_Config.m_SvHideScore)
 		GameServer()->SendChatTarget(ClientId, aBuf, CGameContext::FLAG_SIX);
 	else
-		GameServer()->SendChat(-1, TEAM_ALL, aBuf, -1., CGameContext::FLAG_SIX);
+		GameServer()->SendChatAbout(ClientId, aBuf, -1, CGameContext::FLAG_SIX);
 
 	float Diff = absolute(Time - pData->m_BestTime.value_or(0.0f));
 
@@ -864,7 +889,7 @@ void CGameTeams::OnFinish(CPlayer *pPlayer, int TimeTicks, const char *pTimestam
 		if(g_Config.m_SvHideScore)
 			GameServer()->SendChatTarget(ClientId, aBuf, CGameContext::FLAG_SIX);
 		else
-			GameServer()->SendChat(-1, TEAM_ALL, aBuf, -1, CGameContext::FLAG_SIX);
+			GameServer()->SendChatAbout(ClientId, aBuf, -1, CGameContext::FLAG_SIX);
 	}
 	else if(pData->m_BestTime.has_value()) // tee has already finished?
 	{
@@ -928,7 +953,7 @@ void CGameTeams::OnFinish(CPlayer *pPlayer, int TimeTicks, const char *pTimestam
 	SetDDRaceState(pPlayer, ERaceState::FINISHED);
 	if(NeedToSendNewServerRecord)
 	{
-		for(int i = 0; i < MAX_CLIENTS; i++)
+		for(int i = 0; i < Server()->MaxClients(); i++)
 		{
 			if(GameServer()->m_apPlayers[i] && GameServer()->m_apPlayers[i]->GetClientVersion() >= VERSION_DDRACE)
 			{
@@ -994,7 +1019,7 @@ void CGameTeams::RequestTeamSwap(CPlayer *pPlayer, CPlayer *pTargetPlayer, int T
 		return;
 
 	char aBuf[512];
-	if(pPlayer->m_SwapTargetsClientId == pTargetPlayer->GetCid())
+	if(GameServer()->m_aSwapTargets[pPlayer->GetCid()] == pTargetPlayer->GetCid())
 	{
 		str_format(aBuf, sizeof(aBuf),
 			"You have already requested to swap with %s.", Server()->ClientName(pTargetPlayer->GetCid()));
@@ -1022,7 +1047,7 @@ void CGameTeams::RequestTeamSwap(CPlayer *pPlayer, CPlayer *pTargetPlayer, int T
 	// Do not send the team notification for team 0
 	if(Team != 0)
 	{
-		for(int i = 0; i < MAX_CLIENTS; i++)
+		for(int i = 0; i < Server()->MaxClients(); i++)
 		{
 			if(m_Core.Team(i) == Team && i != pTargetPlayer->GetCid() && i != pPlayer->GetCid())
 			{
@@ -1031,7 +1056,7 @@ void CGameTeams::RequestTeamSwap(CPlayer *pPlayer, CPlayer *pTargetPlayer, int T
 		}
 	}
 
-	pPlayer->m_SwapTargetsClientId = pTargetPlayer->GetCid();
+	GameServer()->m_aSwapTargets[pPlayer->GetCid()] = pTargetPlayer->GetCid();
 	m_aLastSwap[pPlayer->GetCid()] = Server()->Tick();
 }
 
@@ -1054,8 +1079,8 @@ void CGameTeams::SwapTeamCharacters(CPlayer *pPrimaryPlayer, CPlayer *pTargetPla
 		return;
 	}
 
-	pPrimaryPlayer->m_SwapTargetsClientId = -1;
-	pTargetPlayer->m_SwapTargetsClientId = -1;
+	GameServer()->m_aSwapTargets[pPrimaryPlayer->GetCid()] = -1;
+	GameServer()->m_aSwapTargets[pTargetPlayer->GetCid()] = -1;
 
 	int TimeoutAfterDelay = g_Config.m_SvSaveSwapGamesDelay + g_Config.m_SvSwapTimeout;
 	if(Since >= TimeoutAfterDelay)
@@ -1080,7 +1105,7 @@ void CGameTeams::SwapTeamCharacters(CPlayer *pPrimaryPlayer, CPlayer *pTargetPla
 
 	if(Team >= 1 && !m_aTeamFlock[Team])
 	{
-		for(const auto &pPlayer : GameServer()->m_apPlayers)
+		for(CPlayer *pPlayer : GameServer()->Players())
 		{
 			CCharacter *pChar = pPlayer ? pPlayer->GetCharacter() : nullptr;
 			if(pChar && pChar->Team() == Team && pChar != pPrimaryPlayer->GetCharacter() && pChar != pTargetPlayer->GetCharacter())
@@ -1103,7 +1128,10 @@ void CGameTeams::SwapTeamCharacters(CPlayer *pPrimaryPlayer, CPlayer *pTargetPla
 		"%s has swapped with %s.",
 		Server()->ClientName(pPrimaryPlayer->GetCid()), Server()->ClientName(pTargetPlayer->GetCid()));
 
-	GameServer()->SendChatTeam(Team, aBuf);
+	if(Team == TEAM_FLOCK && Server()->HasManyClients())
+		GameServer()->SendChatAbout(pPrimaryPlayer->GetCid(), aBuf);
+	else
+		GameServer()->SendChatTeam(Team, aBuf);
 }
 
 void CGameTeams::CancelTeamSwap(CPlayer *pPlayer, int Team)
@@ -1116,37 +1144,37 @@ void CGameTeams::CancelTeamSwap(CPlayer *pPlayer, int Team)
 	// Notification for the swap initiator
 	str_format(aBuf, sizeof(aBuf),
 		"You have canceled swap with %s.",
-		Server()->ClientName(pPlayer->m_SwapTargetsClientId));
+		Server()->ClientName(GameServer()->m_aSwapTargets[pPlayer->GetCid()]));
 	GameServer()->SendChatTarget(pPlayer->GetCid(), aBuf);
 
 	// Notification to the target swap player
 	str_format(aBuf, sizeof(aBuf),
 		"%s has canceled swap with you.",
 		Server()->ClientName(pPlayer->GetCid()));
-	GameServer()->SendChatTarget(pPlayer->m_SwapTargetsClientId, aBuf);
+	GameServer()->SendChatTarget(GameServer()->m_aSwapTargets[pPlayer->GetCid()], aBuf);
 
 	// Notification for the remaining team
 	str_format(aBuf, sizeof(aBuf),
 		"%s has canceled swap with %s.",
-		Server()->ClientName(pPlayer->GetCid()), Server()->ClientName(pPlayer->m_SwapTargetsClientId));
+		Server()->ClientName(pPlayer->GetCid()), Server()->ClientName(GameServer()->m_aSwapTargets[pPlayer->GetCid()]));
 	// Do not send the team notification for team 0
 	if(Team != 0)
 	{
-		for(int i = 0; i < MAX_CLIENTS; i++)
+		for(int i = 0; i < Server()->MaxClients(); i++)
 		{
-			if(m_Core.Team(i) == Team && i != pPlayer->m_SwapTargetsClientId && i != pPlayer->GetCid())
+			if(m_Core.Team(i) == Team && i != GameServer()->m_aSwapTargets[pPlayer->GetCid()] && i != pPlayer->GetCid())
 			{
 				GameServer()->SendChatTarget(i, aBuf);
 			}
 		}
 	}
 
-	pPlayer->m_SwapTargetsClientId = -1;
+	GameServer()->m_aSwapTargets[pPlayer->GetCid()] = -1;
 }
 
 void CGameTeams::ProcessSaveTeam()
 {
-	for(int Team = 0; Team < NUM_DDRACE_TEAMS; Team++)
+	for(int Team = 0; Team < m_Core.m_NumDDRaceTeams; Team++)
 	{
 		if(m_apSaveTeamResult[Team] == nullptr || !m_apSaveTeamResult[Team]->m_Completed)
 			continue;
@@ -1278,6 +1306,8 @@ void CGameTeams::ProcessSaveTeam()
 void CGameTeams::OnCharacterSpawn(int ClientId)
 {
 	m_Core.SetSolo(ClientId, false);
+	m_Core.SetCrowded(ClientId, false);
+	m_pGameContext->m_World.UpdateCharacter(ClientId);
 	int Team = m_Core.Team(ClientId);
 
 	if(GetSaving(Team))
@@ -1302,13 +1332,15 @@ void CGameTeams::OnCharacterSpawn(int ClientId)
 void CGameTeams::OnCharacterDeath(int ClientId, int Weapon)
 {
 	m_Core.SetSolo(ClientId, false);
+	m_Core.SetCrowded(ClientId, false);
+	m_pGameContext->m_World.UpdateCharacter(ClientId);
 
 	int Team = m_Core.Team(ClientId);
 	if(GetSaving(Team))
 		return;
 	bool Locked = TeamLocked(Team) && Weapon != WEAPON_GAME;
 
-	if(g_Config.m_SvTeam == SV_TEAM_FORCED_SOLO && Team != TEAM_SUPER)
+	if(g_Config.m_SvTeam == SV_TEAM_FORCED_SOLO && Team != m_Core.TeamSuper())
 	{
 		ChangeTeamState(Team, ETeamState::OPEN);
 		if(m_aPractice[Team])
@@ -1339,7 +1371,7 @@ void CGameTeams::OnCharacterDeath(int ClientId, int Weapon)
 			{
 				if(!g_Config.m_SvPauseable)
 				{
-					for(int ClientId1 = 0; ClientId1 < MAX_CLIENTS; ClientId1++)
+					for(int ClientId1 = 0; ClientId1 < Server()->MaxClients(); ClientId1++)
 					{
 						if(ClientId1 != ClientId && m_Core.Team(ClientId1) == Team)
 						{
@@ -1360,7 +1392,7 @@ void CGameTeams::OnCharacterDeath(int ClientId, int Weapon)
 					GameServer()->SendChatTeam(Team, "This team was disbanded because there are more players than allowed in the team.");
 					SetTeamLock(Team, false);
 					KillTeam(Team, Weapon == WEAPON_SELF ? ClientId : -1, ClientId);
-					for(int MemberId = 0; MemberId < MAX_CLIENTS; MemberId++)
+					for(int MemberId = 0; MemberId < Server()->MaxClients(); MemberId++)
 					{
 						if(m_Core.Team(MemberId) == Team && GameServer()->m_apPlayers[MemberId])
 							SetForceCharacterTeam(MemberId, TEAM_FLOCK);
@@ -1409,17 +1441,16 @@ void CGameTeams::SetTeamFlock(int Team, bool Mode)
 
 void CGameTeams::ResetInvited(int Team)
 {
-	m_aInvited[Team].reset();
+	m_avInvited[Team].clear();
 }
 
 void CGameTeams::SetClientInvited(int Team, int ClientId, bool Invited)
 {
 	if(Team != TEAM_FLOCK && IsValidTeamNumber(Team))
 	{
+		std::erase(m_avInvited[Team], ClientId);
 		if(Invited)
-			m_aInvited[Team].set(ClientId);
-		else
-			m_aInvited[Team].reset(ClientId);
+			m_avInvited[Team].push_back(ClientId);
 	}
 }
 
@@ -1444,7 +1475,7 @@ void CGameTeams::ResetSavedTeam(int ClientId, int Team)
 	}
 	else
 	{
-		for(int i = 0; i < MAX_CLIENTS; i++)
+		for(int i = 0; i < Server()->MaxClients(); i++)
 		{
 			if(m_Core.Team(i) == Team && GameServer()->m_apPlayers[i])
 			{
@@ -1456,7 +1487,7 @@ void CGameTeams::ResetSavedTeam(int ClientId, int Team)
 
 std::optional<int> CGameTeams::GetFirstEmptyTeam() const
 {
-	for(int i = 1; i < TEAM_SUPER; i++)
+	for(int i = 1; i < m_Core.TeamSuper(); i++)
 		if(m_aTeamState[i] == ETeamState::EMPTY)
 			return i;
 	return std::nullopt;
@@ -1496,7 +1527,7 @@ bool CGameTeams::TeamFlock(int Team) const
 
 bool CGameTeams::IsInvited(int Team, int ClientId) const
 {
-	return m_aInvited[Team].test(ClientId);
+	return std::find(m_avInvited[Team].begin(), m_avInvited[Team].end(), ClientId) != m_avInvited[Team].end();
 }
 
 bool CGameTeams::IsStarted(int Team) const
@@ -1560,5 +1591,5 @@ bool CGameTeams::IsPractice(int Team)
 
 bool CGameTeams::IsValidTeamNumber(int Team) const
 {
-	return Team >= TEAM_FLOCK && Team < NUM_DDRACE_TEAMS - 1; // no TEAM_SUPER
+	return Team >= TEAM_FLOCK && Team < m_Core.TeamSuper(); // no TEAM_SUPER
 }

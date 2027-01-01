@@ -9,6 +9,7 @@
 #include "str.h"
 #include "windows.h"
 
+#include <atomic>
 #include <chrono>
 #include <iterator> // std::size
 #include <limits>
@@ -46,7 +47,10 @@
 #error NOT IMPLEMENTED
 #endif
 
-static NETSTATS network_stats = {0};
+static std::atomic<uint64_t> network_sent_packets = 0;
+static std::atomic<uint64_t> network_sent_bytes = 0;
+static std::atomic<uint64_t> network_recv_packets = 0;
+static std::atomic<uint64_t> network_recv_bytes = 0;
 
 #ifdef CONF_PLATFORM_LINUX
 static constexpr size_t VLEN = 128;
@@ -766,7 +770,10 @@ std::string net_error_message()
 
 void net_stats(NETSTATS *stats_inout)
 {
-	*stats_inout = network_stats;
+	stats_inout->sent_packets = network_sent_packets.load(std::memory_order_relaxed);
+	stats_inout->sent_bytes = network_sent_bytes.load(std::memory_order_relaxed);
+	stats_inout->recv_packets = network_recv_packets.load(std::memory_order_relaxed);
+	stats_inout->recv_bytes = network_recv_bytes.load(std::memory_order_relaxed);
 }
 
 int net_socket_type(NETSOCKET sock)
@@ -810,6 +817,30 @@ int net_set_non_blocking(NETSOCKET sock)
 int net_set_blocking(NETSOCKET sock)
 {
 	return net_set_blocking_impl(sock, true);
+}
+
+bool net_set_buffer_size(NETSOCKET sock, int bytes)
+{
+	bool success = true;
+	for(const int socket : {sock->ipv4sock, sock->ipv6sock})
+	{
+		if(socket < 0)
+		{
+			continue;
+		}
+		for(const int option : {SO_RCVBUF, SO_SNDBUF})
+		{
+			int size = bytes;
+			socklen_t size_len = sizeof(size);
+			if(setsockopt(socket, SOL_SOCKET, option, (const char *)&size, sizeof(size)) != 0 ||
+				getsockopt(socket, SOL_SOCKET, option, (char *)&size, &size_len) != 0 ||
+				size < bytes)
+			{
+				success = false;
+			}
+		}
+	}
+	return success;
 }
 
 int net_would_block()
@@ -1244,16 +1275,16 @@ int net_udp_send(NETSOCKET sock, const NETADDR *addr, const void *data, int size
 	}
 #endif
 
-	network_stats.sent_bytes += size;
-	network_stats.sent_packets++;
+	network_sent_bytes.fetch_add(size, std::memory_order_relaxed);
+	network_sent_packets.fetch_add(1, std::memory_order_relaxed);
 	return d;
 }
 
 int net_udp_recv(NETSOCKET sock, NETADDR *addr, unsigned char **data)
 {
 	static const auto &&update_stats = [](int bytes) {
-		network_stats.recv_bytes += bytes;
-		network_stats.recv_packets++;
+		network_recv_bytes.fetch_add(bytes, std::memory_order_relaxed);
+		network_recv_packets.fetch_add(1, std::memory_order_relaxed);
 	};
 
 	int bytes = 0;

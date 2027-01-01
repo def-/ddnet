@@ -32,6 +32,7 @@ public:
 
 	// Engine
 	void Init() override;
+	bool IsClientSupported(int ClientId) const override;
 
 	void OnEngineTick() override;
 	void OnEngineClientJoin(int ClientId) override;

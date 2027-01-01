@@ -10,6 +10,8 @@ public:
 	virtual void RoundStart(class IGameServer *pGameServer) = 0;
 	virtual void RoundEnd() = 0;
 
+	virtual bool IsClientSupported(int ClientId) const = 0;
+
 	// Hooks
 	virtual void OnPlayerInit(int ClientId) = 0;
 	virtual void OnPlayerDestroy(int ClientId) = 0;

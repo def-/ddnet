@@ -68,6 +68,7 @@ CGameWorld::CGameWorld()
 {
 	std::fill(std::begin(m_apFirstEntityTypes), std::end(m_apFirstEntityTypes), nullptr);
 	std::fill(std::begin(m_apCharacters), std::end(m_apCharacters), nullptr);
+	m_Core.InitCharacters(MAX_CLIENTS);
 	m_pCollision = nullptr;
 	m_GameTick = 0;
 	m_pParent = nullptr;
@@ -152,7 +153,7 @@ void CGameWorld::InsertEntity(CEntity *pEnt, bool Last)
 		if(Id >= 0 && Id < MAX_CLIENTS)
 		{
 			m_apCharacters[Id] = pChar;
-			m_Core.m_apCharacters[Id] = &pChar->m_Core;
+			m_Core.SetCharacter(Id, &pChar->m_Core);
 		}
 		pChar->SetCoreWorld(this);
 	}
@@ -209,7 +210,7 @@ void CGameWorld::RemoveCharacter(CCharacter *pChar)
 	if(Id >= 0 && Id < MAX_CLIENTS)
 	{
 		m_apCharacters[Id] = nullptr;
-		m_Core.m_apCharacters[Id] = nullptr;
+		m_Core.SetCharacter(Id, nullptr);
 	}
 }
 
@@ -273,17 +274,17 @@ void CGameWorld::Tick()
 	{
 		for(int j = 0; j < NUM_DDRACE_TEAMS; ++j)
 		{
-			if(Switcher.m_aEndTick[j] <= GameTick() && Switcher.m_aType[j] == TILE_SWITCHTIMEDOPEN)
+			if(Switcher.m_vEndTick[j] <= GameTick() && Switcher.m_vType[j] == TILE_SWITCHTIMEDOPEN)
 			{
-				Switcher.m_aStatus[j] = false;
-				Switcher.m_aEndTick[j] = 0;
-				Switcher.m_aType[j] = TILE_SWITCHCLOSE;
+				Switcher.m_vStatus[j] = false;
+				Switcher.m_vEndTick[j] = 0;
+				Switcher.m_vType[j] = TILE_SWITCHCLOSE;
 			}
-			else if(Switcher.m_aEndTick[j] <= GameTick() && Switcher.m_aType[j] == TILE_SWITCHTIMEDCLOSE)
+			else if(Switcher.m_vEndTick[j] <= GameTick() && Switcher.m_vType[j] == TILE_SWITCHTIMEDCLOSE)
 			{
-				Switcher.m_aStatus[j] = true;
-				Switcher.m_aEndTick[j] = 0;
-				Switcher.m_aType[j] = TILE_SWITCHOPEN;
+				Switcher.m_vStatus[j] = true;
+				Switcher.m_vEndTick[j] = 0;
+				Switcher.m_vType[j] = TILE_SWITCHOPEN;
 			}
 		}
 	}
@@ -437,7 +438,7 @@ bool CGameWorld::IsLocalTeam(int OwnerId) const
 	return OwnerId < 0 || m_Teams.CanCollide(m_LocalClientId, OwnerId);
 }
 
-void CGameWorld::NetObjBegin(CTeamsCore Teams, int LocalClientId)
+void CGameWorld::NetObjBegin(const CTeamsCore &Teams, int LocalClientId)
 {
 	m_Teams = Teams;
 	m_LocalClientId = LocalClientId;
@@ -696,11 +697,8 @@ void CGameWorld::NetObjEnd()
 	ResetDoorCollision();
 
 	// Update character IDs and pointers
-	for(int i = 0; i < MAX_CLIENTS; i++)
-	{
-		m_apCharacters[i] = nullptr;
-		m_Core.m_apCharacters[i] = nullptr;
-	}
+	std::fill(std::begin(m_apCharacters), std::end(m_apCharacters), nullptr);
+	m_Core.InitCharacters(MAX_CLIENTS);
 	CEntityIterator Iterator(this, m_apFirstEntityTypes[ENTTYPE_CHARACTER]);
 	while(CCharacter *pChar = static_cast<CCharacter *>(Iterator.Next()))
 	{
@@ -708,7 +706,7 @@ void CGameWorld::NetObjEnd()
 		if(Id >= 0 && Id < MAX_CLIENTS)
 		{
 			m_apCharacters[Id] = pChar;
-			m_Core.m_apCharacters[Id] = &pChar->m_Core;
+			m_Core.SetCharacter(Id, &pChar->m_Core);
 		}
 	}
 }
@@ -733,11 +731,8 @@ void CGameWorld::CopyWorld(CGameWorld *pFrom)
 	m_PredictedEvents = pFrom->m_PredictedEvents;
 	// delete the previous entities
 	Clear();
-	for(int i = 0; i < MAX_CLIENTS; i++)
-	{
-		m_apCharacters[i] = nullptr;
-		m_Core.m_apCharacters[i] = nullptr;
-	}
+	std::fill(std::begin(m_apCharacters), std::end(m_apCharacters), nullptr);
+	m_Core.InitCharacters(MAX_CLIENTS);
 	// copy and add the new entities
 	for(int Type = 0; Type < NUM_ENTTYPES; Type++)
 	{

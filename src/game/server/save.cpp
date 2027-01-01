@@ -138,7 +138,7 @@ void CSaveTee::Save(CCharacter *pChr, bool AddPenalty)
 
 	m_ReloadTimer = pChr->m_ReloadTimer;
 
-	FormatUuid(pChr->GameServer()->GameUuid(), m_aGameUuid, sizeof(m_aGameUuid));
+	str_copy(m_aGameUuid, pChr->GameServer()->GameUuidString());
 }
 
 bool CSaveTee::Load(CCharacter *pChr, std::optional<int> Team)
@@ -203,6 +203,7 @@ bool CSaveTee::Load(CCharacter *pChr, std::optional<int> Team)
 
 	pChr->m_Pos = m_Pos;
 	pChr->m_PrevPos = m_PrevPos;
+	pChr->m_PlacedTick = pChr->Server()->Tick();
 	pChr->m_TeleCheckpoint = m_TeleCheckpoint;
 	pChr->m_LastPenalty = m_LastPenalty;
 
@@ -613,7 +614,7 @@ ESaveResult CSaveTeam::Save(CGameContext *pGameServer, int Team, bool Dry, bool 
 	m_Practice = pTeams->IsPractice(Team);
 
 	m_pSavedTees = new CSaveTee[MembersCount];
-	int aPlayerCids[MAX_CLIENTS];
+	int aPlayerCids[SERVER_MAX_CLIENTS];
 	int j = 0;
 	{
 		CGameWorld::CEntityIterator Iterator(&pGameServer->m_World, CGameWorld::ENTTYPE_CHARACTER);
@@ -641,12 +642,12 @@ ESaveResult CSaveTeam::Save(CGameContext *pGameServer, int Team, bool Dry, bool 
 
 		for(int i = 1; i < HighestSwitchNumber + 1; i++)
 		{
-			m_pSwitchers[i].m_Status = pGameServer->Switchers()[i].m_aStatus[Team];
-			if(pGameServer->Switchers()[i].m_aEndTick[Team])
-				m_pSwitchers[i].m_EndTime = pController->Server()->Tick() - pGameServer->Switchers()[i].m_aEndTick[Team];
+			m_pSwitchers[i].m_Status = pGameServer->Switchers()[i].m_vStatus[Team];
+			if(pGameServer->Switchers()[i].m_vEndTick[Team])
+				m_pSwitchers[i].m_EndTime = pController->Server()->Tick() - pGameServer->Switchers()[i].m_vEndTick[Team];
 			else
 				m_pSwitchers[i].m_EndTime = 0;
-			m_pSwitchers[i].m_Type = pGameServer->Switchers()[i].m_aType[Team];
+			m_pSwitchers[i].m_Type = pGameServer->Switchers()[i].m_vType[Team];
 		}
 	}
 	if(!Dry)
@@ -663,8 +664,12 @@ bool CSaveTeam::HandleSaveError(ESaveResult Result, int ClientId, CGameContext *
 	case ESaveResult::SUCCESS:
 		return false;
 	case ESaveResult::TEAM_FLOCK:
-		pGameContext->SendChatTarget(ClientId, "You have to be in a team (from 1-127)");
+	{
+		char aBuf[64];
+		str_format(aBuf, sizeof(aBuf), "You have to be in a team (from 1-%d)", pGameContext->TeamSuper() - 1);
+		pGameContext->SendChatTarget(ClientId, aBuf);
 		break;
+	}
 	case ESaveResult::TEAM_NOT_FOUND:
 		pGameContext->SendChatTarget(ClientId, "Could not find your Team");
 		break;
@@ -694,7 +699,7 @@ bool CSaveTeam::Load(CGameContext *pGameServer, int Team, bool KeepCurrentWeakSt
 	pTeams->SetPractice(Team, m_Practice);
 
 	bool ContainsInvalidPlayer = false;
-	int aPlayerCids[MAX_CLIENTS];
+	int aPlayerCids[SERVER_MAX_CLIENTS];
 
 	if(!IgnorePlayers)
 	{
@@ -708,22 +713,32 @@ bool CSaveTeam::Load(CGameContext *pGameServer, int Team, bool KeepCurrentWeakSt
 				ContainsInvalidPlayer |= !m_pSavedTees[i].Load(pChr, Team);
 			}
 		}
+		for(int i = 0; i < m_MembersCount && pController->Server()->HasManyClients(); i++)
+		{
+			CCharacter *pChr = pGameServer->GetPlayerChar(aPlayerCids[i]);
+			if(pChr)
+			{
+				const int HookedPlayer = pChr->m_Core.HookedPlayer();
+				pChr->m_Core.SetHookedPlayer(-1);
+				pChr->m_Core.SetHookedPlayer(HookedPlayer);
+			}
+		}
 	}
 
 	if(pGameServer->Collision()->m_HighestSwitchNumber)
 	{
 		for(int i = 1; i < std::min(m_HighestSwitchNumber, pGameServer->Collision()->m_HighestSwitchNumber) + 1; i++)
 		{
-			pGameServer->Switchers()[i].m_aStatus[Team] = m_pSwitchers[i].m_Status;
+			pGameServer->Switchers()[i].m_vStatus[Team] = m_pSwitchers[i].m_Status;
 			if(m_pSwitchers[i].m_EndTime)
 			{
-				pGameServer->Switchers()[i].m_aEndTick[Team] = pController->Server()->Tick() - m_pSwitchers[i].m_EndTime;
+				pGameServer->Switchers()[i].StartTimer(Team, pController->Server()->Tick() - m_pSwitchers[i].m_EndTime);
 			}
 			else
 			{
-				pGameServer->Switchers()[i].m_aEndTick[Team] = 0;
+				pGameServer->Switchers()[i].StartTimer(Team, 0);
 			}
-			pGameServer->Switchers()[i].m_aType[Team] = m_pSwitchers[i].m_Type;
+			pGameServer->Switchers()[i].m_vType[Team] = m_pSwitchers[i].m_Type;
 		}
 	}
 	// remove projectiles and laser

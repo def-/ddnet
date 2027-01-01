@@ -9,6 +9,7 @@
 #include <generated/protocol.h>
 
 #include <ctime>
+#include <vector>
 
 class CConfig;
 class CTuningParams;
@@ -138,6 +139,7 @@ private:
 
 	WRITE_CALLBACK m_pfnWriteCallback;
 	void *m_pWriteCallbackUserdata;
+	std::vector<unsigned char> m_vTickData;
 
 	int m_State;
 
@@ -146,8 +148,8 @@ private:
 	int m_Tick;
 	int m_PrevMaxClientId;
 	int m_MaxClientId;
-	CTeehistorianPlayer m_aPrevPlayers[MAX_CLIENTS];
-	CTeam m_aPrevTeams[MAX_CLIENTS];
+	CTeehistorianPlayer m_aPrevPlayers[SERVER_MAX_CLIENTS];
+	CTeam m_aPrevTeams[SERVER_MAX_CLIENTS];
 };
 
 #endif // GAME_SERVER_TEEHISTORIAN_H

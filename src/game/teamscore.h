@@ -4,11 +4,14 @@
 
 #include <engine/shared/protocol.h>
 
+#include <vector>
+
 enum
 {
 	TEAM_FLOCK = 0,
 	TEAM_SUPER = MAX_CLIENTS,
 	NUM_DDRACE_TEAMS = TEAM_SUPER + 1,
+	SERVER_MAX_DDRACE_TEAMS = SERVER_MAX_CLIENTS + 1,
 	LEGACY_TEAM_SUPER = LEGACY_MAX_CLIENTS,
 	VANILLA_TEAM_SUPER = VANILLA_MAX_CLIENTS
 };
@@ -24,8 +27,14 @@ enum
 
 class CTeamsCore
 {
-	int m_aTeam[MAX_CLIENTS];
-	bool m_aIsSolo[MAX_CLIENTS];
+	class CClient
+	{
+	public:
+		int m_Team = TEAM_FLOCK;
+		bool m_Solo = false;
+		bool m_Crowded = false;
+	};
+	std::vector<CClient> m_vClients;
 
 public:
 	int m_NumDDRaceTeams;
@@ -41,13 +50,17 @@ public:
 
 	bool CanKeepHook(int ClientId1, int ClientId2) const;
 	bool CanCollide(int ClientId1, int ClientId2) const;
+	bool CanInteract(int ClientId1, int ClientId2) const;
 
-	int Team(int ClientId) const;
+	int Team(int ClientId) const { return m_vClients[ClientId].m_Team; }
 	void Team(int ClientId, int Team);
 
-	void Reset();
+	void Reset(int MaxClients);
 	void SetSolo(int ClientId, bool Value);
 	bool GetSolo(int ClientId) const;
+
+	void SetCrowded(int ClientId, bool Value) { m_vClients[ClientId].m_Crowded = Value; }
+	bool IsCrowded(int ClientId) const { return m_vClients[ClientId].m_Crowded; }
 };
 
 #endif

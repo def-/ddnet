@@ -4,14 +4,18 @@
 #define GAME_SERVER_GAMEWORLD_H
 
 #include "save.h"
+#include "tick_groups.h"
 
 #include <game/gamecore.h>
+#include <game/position_grid.h>
 
+#include <atomic>
 #include <vector>
 
 class CCollision;
 class CEntity;
 class CCharacter;
+class CTickMove;
 
 /*
 	Class: Game World
@@ -29,6 +33,14 @@ public:
 		ENTTYPE_FLAG,
 		ENTTYPE_CHARACTER,
 		NUM_ENTTYPES
+	};
+
+	enum
+	{
+		VIEW_FLOCK = 0,
+		VIEW_FLOCK_SOLO,
+		VIEW_TEAMS,
+		NUM_VIEWS
 	};
 
 	class CEntityIterator
@@ -53,6 +65,87 @@ private:
 
 	std::vector<CEntityIterator *> m_vpEntityIterators;
 	CEntity *m_apFirstEntityTypes[NUM_ENTTYPES];
+
+	bool m_UseGrid = false;
+	std::vector<CCharacter *> m_vpCharacters;
+	CPositionGrid m_CharacterGrid;
+	CPositionGrid m_LayerGrid;
+	void FindCharacters(vec2 Pos0, vec2 Pos1, float Radius, std::vector<int> &vClientIds) const;
+	void FindColliding(int ClientId, vec2 Pos0, vec2 Pos1, float Radius, std::vector<int> &vClientIds) const;
+	bool NeedsUpdate(int ClientId) const;
+	std::vector<uint64_t> m_vInsertOrder;
+	uint64_t m_NumInserted = 0;
+	std::vector<int> m_vCharacterOrder;
+	std::vector<uint8_t> m_vNeedsUpdate;
+	void UpdateCrowded(int ClientId);
+	void UpdateCharacters();
+
+	class CTickThread;
+	std::vector<CTickThread> m_vTickThreads;
+	CTickGroups m_TickGroups;
+	std::vector<std::atomic<bool>> m_vIsTeamAffected;
+	std::vector<uint8_t> m_vIsLocalArea;
+	void InitLocalAreas();
+	void ConnectNear(int ClientId, vec2 From, vec2 To, float Radius, bool CanChangeLayer, bool IsHook, CTickThread &Thread);
+	void ConnectTickEffects(int ClientId, CTickThread &Thread);
+	CViewGrid m_TargetGrid{128.0f};
+	std::vector<CViewGrid::CItem> m_vTargetItems;
+	void ConnectHooksToTargets();
+	void TickCharacters();
+
+	std::vector<CTickMove> m_vMoves;
+	std::vector<int> m_vCollidingMoves;
+	CViewGrid m_MoveGrid{64.0f};
+	std::vector<CViewGrid::CItem> m_vMoveItems;
+	void TickDeferredCharacters();
+
+	class CEntityView
+	{
+	public:
+		std::vector<CEntity *> m_vpEntities;
+		std::vector<CViewGrid::CItem> m_vItems;
+		CViewGrid m_Grid{128.0f};
+		float m_MaxRadius;
+
+		vec2 Radius(vec2 ClipRadius) const { return vec2(1.0f, 1.0f) * (std::max(ClipRadius.x, ClipRadius.y) + m_MaxRadius + 1.0f); }
+	};
+	CEntityView m_ShortEntities;
+	CEntityView m_LongEntities;
+	std::vector<CEntity *> m_vpShortLivedEntities;
+	CLayeredViewGrid m_ShortLivedGrid{128.0f};
+	float m_MaxShortLivedRadius = 0.0f;
+	std::vector<int> m_vFirstOwnedEntity;
+	std::vector<int> m_vNextOwnedEntity;
+	void SnapEntitiesInView(int SnappingClient);
+	void SnapShortLivedEntities(int SnappingClient);
+
+	CEntityView m_Pickups;
+	std::atomic<bool> m_PickupsChanged = true;
+	void UpdatePickups();
+
+	std::vector<CEntity *> m_vpTickEntities;
+	void TickEntitiesWithoutEffects(int Type);
+
+	class CCharacterView
+	{
+	public:
+		CViewGrid m_Grid{64.0f};
+		std::vector<CViewGrid::CItem> m_vItems;
+	};
+	CCharacterView m_aCharacterViews[NUM_VIEWS];
+	class CViewedCharacter
+	{
+	public:
+		int m_View;
+		CViewGrid::CItem m_Item;
+	};
+	std::vector<CViewedCharacter> m_vViewedCharacters;
+	vec2 ReduceViewRadius(int View, vec2 Pos, vec2 Radius) const;
+	uint64_t m_NumInsertedInView = 0;
+	void UpdateCharacterView();
+
+	template<typename F>
+	void ForEachNear(int Type, vec2 Pos0, vec2 Pos1, float Radius, int CollideWith, F &&Function);
 
 	class CGameContext *m_pGameServer;
 	class CConfig *m_pConfig;
@@ -90,6 +183,8 @@ public:
 			Number of entities found and added to the ents array.
 	*/
 	int FindEntities(vec2 Pos, float Radius, CEntity **ppEnts, int Max, int Type);
+
+	std::vector<CCharacter *> CharactersInRange(vec2 Pos, float Radius, int CollideWith);
 
 	/**
 	 * Finds the CCharacter that intersects the line.
@@ -172,6 +267,8 @@ public:
 	*/
 	void Snap(int SnappingClient);
 
+	void PreSnap();
+
 	/*
 		Function: Tick
 			Calls Tick on all the entities in the world to progress
@@ -194,6 +291,29 @@ public:
 
 	// DDRace
 	void ReleaseHooked(int ClientId);
+
+	void UpdateCharacter(int ClientId);
+	void OnPickupsChanged() { m_PickupsChanged.store(true, std::memory_order_relaxed); }
+
+	bool HasOnlyLocalTiles(vec2 From, vec2 To) const;
+
+	CCharacter *Character(int ClientId) const { return m_vpCharacters[ClientId]; }
+
+	uint64_t InsertOrder(int ClientId) const { return m_vInsertOrder[ClientId]; }
+
+	template<typename F>
+	void ForEachCharacterInView(int View, vec2 Pos, vec2 Radius, F &&Function) const
+	{
+		const vec2 Reduced = ReduceViewRadius(View, Pos, Radius);
+		m_aCharacterViews[View].m_Grid.ForEach(Pos - Reduced, Pos + Reduced, [&](const CViewGrid::CItem &Item) {
+			Function(Item.m_Pos, Item.m_Index);
+			return true;
+		});
+	}
+
+	bool HasManyCharacters() const { return m_vCharacterOrder.size() > MAX_CLIENTS; }
+
+	size_t NumCharactersNear(vec2 Pos) const { return m_CharacterGrid.Count(Pos, 64.0f, 0); }
 
 	/*
 		Function: IntersectedCharacters

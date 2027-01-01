@@ -13,7 +13,7 @@ struct ISqlData;
 
 class CScore
 {
-	CPlayerData m_aPlayerData[MAX_CLIENTS];
+	CPlayerData m_aPlayerData[SERVER_MAX_CLIENTS];
 	CDbConnectionPool *m_pPool;
 
 	CGameContext *GameServer() const { return m_pGameServer; }

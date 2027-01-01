@@ -119,7 +119,7 @@ void CGameContext::ConKillPlayer(IConsole::IResult *pResult, void *pUserData)
 		else
 			str_format(aBuf, sizeof(aBuf), "%s was killed by authorized player",
 				pSelf->Server()->ClientName(Victim));
-		pSelf->SendChat(-1, TEAM_ALL, aBuf);
+		pSelf->SendChatAbout(Victim, aBuf);
 	}
 }
 
@@ -375,19 +375,19 @@ void CGameContext::ConSetSwitch(IConsole::IResult *pResult, void *pUserData)
 		log_info("chatresp", "Invalid switch ID");
 		return;
 	}
-	const bool State = pResult->NumArguments() == 1 ? !pSelf->Switchers()[Switch].m_aStatus[Team] : pResult->GetInteger(1) != 0;
+	const bool State = pResult->NumArguments() == 1 ? !pSelf->Switchers()[Switch].m_vStatus[Team] : pResult->GetInteger(1) != 0;
 	const int64_t EndTick = pResult->NumArguments() == 3 ? (int64_t)pSelf->Server()->Tick() + 1 + (int64_t)pResult->GetInteger(2) * pSelf->Server()->TickSpeed() : 0;
 	if(!in_range<int64_t>(EndTick, MIN_TICK, MAX_TICK))
 	{
 		log_info("chatresp", "Invalid switch duration");
 		return;
 	}
-	pSelf->Switchers()[Switch].m_aStatus[Team] = State;
-	pSelf->Switchers()[Switch].m_aEndTick[Team] = (int)EndTick;
+	pSelf->Switchers()[Switch].m_vStatus[Team] = State;
+	pSelf->Switchers()[Switch].StartTimer(Team, (int)EndTick);
 	if(State)
-		pSelf->Switchers()[Switch].m_aType[Team] = EndTick ? TILE_SWITCHTIMEDOPEN : TILE_SWITCHOPEN;
+		pSelf->Switchers()[Switch].m_vType[Team] = EndTick ? TILE_SWITCHTIMEDOPEN : TILE_SWITCHOPEN;
 	else
-		pSelf->Switchers()[Switch].m_aType[Team] = EndTick ? TILE_SWITCHTIMEDCLOSE : TILE_SWITCHCLOSE;
+		pSelf->Switchers()[Switch].m_vType[Team] = EndTick ? TILE_SWITCHTIMEDCLOSE : TILE_SWITCHCLOSE;
 }
 
 void CGameContext::ConToggleTelegunGun(IConsole::IResult *pResult, void *pUserData)
@@ -470,8 +470,8 @@ void CGameContext::ModifyWeapons(IConsole::IResult *pResult, void *pUserData,
 void CGameContext::Teleport(CCharacter *pChr, vec2 Pos)
 {
 	Pos = ClampPlacement(Collision(), Pos);
-	pChr->SetPosition(Pos);
 	pChr->m_Pos = Pos;
+	pChr->SetPosition(Pos);
 	pChr->m_PrevPos = Pos;
 	pChr->m_DDRaceState = ERaceState::CHEATED;
 }

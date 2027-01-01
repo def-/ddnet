@@ -1170,7 +1170,7 @@ int CConsole::CResult::GetVictim(unsigned Slot) const
 void CConsole::CResult::SetVictim(unsigned Slot, int Victim)
 {
 	dbg_assert(Slot < m_vVictims.size(), "victim slot %u out of range", Slot);
-	dbg_assert(in_range(Victim, 0, MAX_CLIENTS - 1), "Victim ID %d out of range [0, %d]", Victim, MAX_CLIENTS - 1);
+	dbg_assert(in_range(Victim, 0, SERVER_MAX_CLIENTS - 1), "Victim ID %d out of range [0, %d]", Victim, SERVER_MAX_CLIENTS - 1);
 	m_vVictims[Slot].m_Id = Victim;
 }
 
@@ -1178,7 +1178,7 @@ void CConsole::CResult::AddVictim(const char *pVictim)
 {
 	CVictim Victim;
 	int Value;
-	if(str_toint(pVictim, &Value) && in_range(Value, 0, MAX_CLIENTS - 1))
+	if(str_toint(pVictim, &Value) && in_range(Value, 0, SERVER_MAX_CLIENTS - 1))
 		Victim.m_Id = Value;
 	else
 		str_copy(Victim.m_aSpecialVictim, pVictim);

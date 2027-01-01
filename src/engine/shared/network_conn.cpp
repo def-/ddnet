@@ -76,6 +76,8 @@ void CNetConnection::Reset()
 	m_Buffer.Init();
 
 	mem_zero(&m_Construct, sizeof(m_Construct));
+	m_NumSenderChunks = 0;
+	m_SenderDataSize = 0;
 }
 
 const char *CNetConnection::ErrorString()
@@ -137,7 +139,67 @@ int CNetConnection::Flush()
 
 	// clear construct so we can start building a new package
 	mem_zero(&m_Construct, sizeof(m_Construct));
+	m_NumSenderChunks = 0;
+	m_SenderDataSize = 0;
 	return NumChunks;
+}
+
+static bool HasSpaceForChunk(const CNetPacketConstruct &Construct, int DataSize)
+{
+	return Construct.m_DataSize + DataSize + NET_MAX_CHUNKHEADERSIZE <= (int)sizeof(Construct.m_aChunkData) - (int)sizeof(SECURITY_TOKEN) &&
+	       Construct.m_NumChunks < NET_MAX_PACKET_CHUNKS;
+}
+
+bool CNetConnection::PrepareSender(CNetSender *pSender)
+{
+	if(m_State == EState::OFFLINE || m_State == EState::ERROR)
+		return false;
+
+	pSender->m_Socket = m_Socket;
+	pSender->m_PeerAddr = m_PeerAddr;
+	pSender->m_SecurityToken = m_SecurityToken;
+	pSender->m_Sixup = m_Sixup;
+	m_Construct.m_NumChunks -= m_NumSenderChunks;
+	m_Construct.m_DataSize -= m_SenderDataSize;
+	mem_move(m_Construct.m_aChunkData, m_Construct.m_aChunkData + m_SenderDataSize, m_Construct.m_DataSize);
+
+	pSender->m_Construct.m_Flags = m_Construct.m_Flags;
+	pSender->m_Construct.m_Ack = m_Ack;
+	pSender->m_Construct.m_NumChunks = m_Construct.m_NumChunks;
+	pSender->m_Construct.m_DataSize = m_Construct.m_DataSize;
+	mem_copy(pSender->m_Construct.m_aChunkData, m_Construct.m_aChunkData, m_Construct.m_DataSize);
+
+	m_LastSendTime = time_get();
+	m_Construct.m_Flags = 0;
+	m_NumSenderChunks = m_Construct.m_NumChunks;
+	m_SenderDataSize = m_Construct.m_DataSize;
+	return true;
+}
+
+void CNetSender::Send(const void *pData, int DataSize)
+{
+	if(!HasSpaceForChunk(m_Construct, DataSize))
+		Flush();
+
+	CNetChunkHeader Header;
+	Header.m_Flags = 0;
+	Header.m_Size = DataSize;
+	Header.m_Sequence = 0;
+	unsigned char *pChunkData = Header.Pack(&m_Construct.m_aChunkData[m_Construct.m_DataSize], m_Sixup ? 6 : 4);
+	mem_copy(pChunkData, pData, DataSize);
+	m_Construct.m_NumChunks++;
+	m_Construct.m_DataSize = pChunkData + DataSize - m_Construct.m_aChunkData;
+	Flush();
+}
+
+void CNetSender::Flush()
+{
+	if(m_Construct.m_NumChunks == 0 && (m_Construct.m_Flags & NET_PACKETFLAG_RESEND) == 0)
+		return;
+	CNetBase::SendPacket(m_Socket, &m_PeerAddr, &m_Construct, m_SecurityToken, m_Sixup);
+	m_Construct.m_Flags = 0;
+	m_Construct.m_NumChunks = 0;
+	m_Construct.m_DataSize = 0;
 }
 
 int CNetConnection::QueueChunkEx(int Flags, int DataSize, const void *pData, int Sequence)
@@ -148,8 +210,7 @@ int CNetConnection::QueueChunkEx(int Flags, int DataSize, const void *pData, int
 	unsigned char *pChunkData;
 
 	// check if we have space for it, if not, flush the connection
-	if(m_Construct.m_DataSize + DataSize + NET_MAX_CHUNKHEADERSIZE > (int)sizeof(m_Construct.m_aChunkData) - (int)sizeof(SECURITY_TOKEN) ||
-		m_Construct.m_NumChunks == NET_MAX_PACKET_CHUNKS)
+	if(!HasSpaceForChunk(m_Construct, DataSize))
 	{
 		Flush();
 	}

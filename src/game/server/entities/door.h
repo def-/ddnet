@@ -19,6 +19,7 @@ public:
 
 	void Reset() override;
 	void Snap(int SnappingClient) override;
+	void SnapLine(vec2 *pFrom, vec2 *pTo) override;
 };
 
 #endif // GAME_SERVER_ENTITIES_DOOR_H

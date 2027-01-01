@@ -43,7 +43,6 @@ CProjectile::CProjectile(
 
 	m_InitDir = InitDir;
 	m_TuneZone = GameServer()->Collision()->IsTune(GameServer()->Collision()->GetMapIndex(m_Pos));
-	m_TeamMask = CClientMask().set();
 
 	CCharacter *pOwnerChar = GameServer()->GetPlayerChar(m_Owner);
 	m_BelongsToPracticeTeam = pOwnerChar && pOwnerChar->Teams()->IsPractice(pOwnerChar->Team());
@@ -107,7 +106,7 @@ void CProjectile::Tick()
 	if(m_LifeSpan > -1)
 		m_LifeSpan--;
 
-	m_TeamMask = CClientMask().set();
+	m_TeamMask = CEventMask();
 	bool IsWeaponCollide = false;
 	if(
 		pOwnerChar &&
@@ -121,6 +120,7 @@ void CProjectile::Tick()
 	if(pOwnerChar && pOwnerChar->IsAlive())
 	{
 		m_TeamMask = pOwnerChar->TeamMask();
+		m_TeamMask.Resolve(GameServer());
 	}
 	else if(m_Owner >= 0 && (m_Type != WEAPON_GRENADE || g_Config.m_SvDestroyBulletsOnDeath || m_BelongsToPracticeTeam))
 	{
@@ -145,12 +145,9 @@ void CProjectile::Tick()
 		}
 		else if(m_Freeze)
 		{
-			CEntity *apEnts[MAX_CLIENTS];
-			int Num = GameWorld()->FindEntities(CurPos, 1.0f, apEnts, MAX_CLIENTS, CGameWorld::ENTTYPE_CHARACTER);
-			for(int i = 0; i < Num; ++i)
+			for(CCharacter *pChr : GameWorld()->CharactersInRange(CurPos, 1.0f, -1))
 			{
-				auto *pChr = static_cast<CCharacter *>(apEnts[i]);
-				if(pChr && (m_Layer != LAYER_SWITCH || (m_Layer == LAYER_SWITCH && m_Number > 0 && Switchers()[m_Number].m_aStatus[pChr->Team()])))
+				if(pChr && (m_Layer != LAYER_SWITCH || (m_Layer == LAYER_SWITCH && m_Number > 0 && Switchers()[m_Number].m_vStatus[pChr->Team()])))
 					pChr->Freeze();
 			}
 		}
@@ -250,6 +247,31 @@ void CProjectile::Tick()
 		m_Pos = GameServer()->Collision()->TeleOuts(z - 1)[TeleOut];
 		m_StartTick = Server()->Tick();
 	}
+}
+
+bool CProjectile::TickWithoutEffects()
+{
+	if(m_LifeSpan == 0 || m_LifeSpan == -1)
+		return false;
+	CCharacter *pOwnerChar = m_Owner >= 0 ? GameServer()->GetPlayerChar(m_Owner) : nullptr;
+	if(m_Owner >= 0 && (!pOwnerChar || !pOwnerChar->IsAlive()))
+		return false;
+
+	const vec2 PrevPos = GetPos((Server()->Tick() - m_StartTick - 1) / (float)Server()->TickSpeed());
+	const vec2 CurPos = GetPos((Server()->Tick() - m_StartTick) / (float)Server()->TickSpeed());
+	vec2 ColPos;
+	if(GameServer()->Collision()->IntersectLine(PrevPos, CurPos, &ColPos, nullptr) || GameLayerClipped(CurPos))
+		return false;
+	if(GameServer()->m_World.IntersectCharacter(PrevPos, ColPos, m_Freeze ? 1.0f : 6.0f, ColPos, pOwnerChar, m_Owner))
+		return false;
+	const int MapIndex = GameServer()->Collision()->GetIndex(PrevPos, CurPos);
+	if(g_Config.m_SvOldTeleportWeapons ? GameServer()->Collision()->IsTeleport(MapIndex) : GameServer()->Collision()->IsTeleportWeapon(MapIndex))
+		return false;
+
+	if(m_LifeSpan > -1)
+		m_LifeSpan--;
+	m_TeamMask = pOwnerChar ? pOwnerChar->TeamMask() : CEventMask();
+	return true;
 }
 
 void CProjectile::TickPaused()
@@ -363,6 +385,16 @@ CNetObj_DDNetProjectile CProjectile::NetInfo(int SnappingClient)
 	return Result;
 }
 
+bool CProjectile::CanSnap(int SnappingClient)
+{
+	return SnappingClient == SERVER_DEMO_CLIENT || m_TeamMask.Test(GameServer(), SnappingClient);
+}
+
+int CProjectile::SnapLayer()
+{
+	return m_TeamMask.Layer(GameServer());
+}
+
 void CProjectile::Snap(int SnappingClient)
 {
 	float Ct = (Server()->Tick() - m_StartTick) / (float)Server()->TickSpeed();
@@ -375,11 +407,11 @@ void CProjectile::Snap(int SnappingClient)
 	{
 		CCharacter *pSnapChar = GameServer()->GetPlayerChar(SnappingClient);
 		int Tick = (Server()->Tick() % Server()->TickSpeed()) % ((m_Explosive) ? 6 : 20);
-		if(pSnapChar && pSnapChar->IsAlive() && (m_Layer == LAYER_SWITCH && m_Number > 0 && !Switchers()[m_Number].m_aStatus[pSnapChar->Team()] && (!Tick)))
+		if(pSnapChar && pSnapChar->IsAlive() && (m_Layer == LAYER_SWITCH && m_Number > 0 && !Switchers()[m_Number].m_vStatus[pSnapChar->Team()] && (!Tick)))
 			return;
 	}
 
-	if(SnappingClient != SERVER_DEMO_CLIENT && !m_TeamMask.test(SnappingClient))
+	if(!CanSnap(SnappingClient))
 		return;
 
 	if(SnappingClientVersion >= VERSION_DDNET_ENTITY_NETOBJS)
@@ -405,6 +437,12 @@ void CProjectile::Snap(int SnappingClient)
 	{
 		Server()->SnapNewItem(GetId().value(), NetInfoVanilla());
 	}
+}
+
+void CProjectile::SnapLine(vec2 *pFrom, vec2 *pTo)
+{
+	const float Ct = (Server()->Tick() - m_StartTick) / (float)Server()->TickSpeed();
+	*pFrom = *pTo = GetPos(Ct);
 }
 
 void CProjectile::SwapClients(int Client1, int Client2)

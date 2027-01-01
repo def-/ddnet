@@ -40,6 +40,8 @@ public:
 	void Reset() override;
 	void Tick() override;
 	void Snap(int SnappingClient) override;
+	bool IsShortLived() const override { return true; }
+	bool CanSnap(int SnappingClient) override;
 	void SwapClients(int Client1, int Client2) override;
 };
 

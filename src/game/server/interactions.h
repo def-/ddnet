@@ -3,6 +3,8 @@
 
 #include <engine/shared/protocol.h>
 
+#include <cstdint>
+
 class CGameContext;
 class CPlayer;
 class CCharacter;
@@ -31,10 +33,14 @@ public:
 		bool NoHitOthers,
 		bool NoHitSelf);
 	void FillOwnerDisconnected();
+	bool IsOwnerSuper(const CGameContext *pGameServer) const;
 	bool CanSee(const CGameContext *pGameServer, int ClientId) const;
 	bool CanHit(const CGameContext *pGameServer, int ClientId) const;
-	CClientMask CanSeeMask(const CGameContext *pGameServer) const;
-	CClientMask CanHitMask(const CGameContext *pGameServer) const;
+
+	static constexpr int LAYER_EVERYONE = -1;
+	static constexpr int MAX_VISIBLE_LAYERS = 3;
+	int Layer(const CGameContext *pGameServer) const;
+	static int VisibleLayers(const CGameContext *pGameServer, int ClientId, int *pLayers);
 	const CCharacter *OwnerCharacter(const CGameContext *pGameServer) const;
 };
 

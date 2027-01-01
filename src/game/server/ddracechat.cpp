@@ -34,6 +34,9 @@ void CGameContext::ConList(IConsole::IResult *pResult, void *pUserData)
 {
 	CGameContext *pSelf = (CGameContext *)pUserData;
 
+	if(pSelf->Server()->HasManyClients() && CheckClientId(pResult->m_ClientId) && pSelf->ProcessSpamProtection(pResult->m_ClientId, false))
+		return;
+
 	if(pResult->NumArguments() > 0)
 		pSelf->List(pResult->GetString(0));
 	else
@@ -612,7 +615,7 @@ void CGameContext::ConPractice(IConsole::IResult *pResult, void *pUserData)
 	int NumCurrentVotes = 0;
 	int TeamSize = 0;
 
-	for(int i = 0; i < MAX_CLIENTS; i++)
+	for(int i = 0; i < pSelf->Server()->MaxClients(); i++)
 	{
 		if(Teams.m_Core.Team(i) == Team)
 		{
@@ -679,7 +682,7 @@ void CGameContext::ConUnPractice(IConsole::IResult *pResult, void *pUserData)
 	}
 
 	int RespawnTick = pSelf->Server()->Tick() - pSelf->Server()->TickSpeed() * 3 - 2;
-	for(int i = 0; i < MAX_CLIENTS; i++)
+	for(int i = 0; i < pSelf->Server()->MaxClients(); i++)
 	{
 		if(Teams.m_Core.Team(i) == Team)
 		{
@@ -759,7 +762,7 @@ void CGameContext::ConSwap(IConsole::IResult *pResult, void *pUserData)
 
 	int Team = Teams.m_Core.Team(pResult->m_ClientId);
 
-	if(Team == TEAM_SUPER)
+	if(Team == pSelf->TeamSuper())
 	{
 		log_info(
 			"chatresp",
@@ -775,7 +778,7 @@ void CGameContext::ConSwap(IConsole::IResult *pResult, void *pUserData)
 	else
 	{
 		int TeamSize = 1;
-		for(int i = 0; i < MAX_CLIENTS; i++)
+		for(int i = 0; i < pSelf->Server()->MaxClients(); i++)
 		{
 			if(pSelf->m_apPlayers[i] && Teams.m_Core.Team(i) == Team && i != pResult->m_ClientId)
 			{
@@ -822,13 +825,13 @@ void CGameContext::ConSwap(IConsole::IResult *pResult, void *pUserData)
 		log_info("chatresp", "Need to have started the map to swap with a player.");
 		return;
 	}
-	if(pSelf->m_World.m_Core.m_apCharacters[pResult->m_ClientId] == nullptr || pSelf->m_World.m_Core.m_apCharacters[TargetClientId] == nullptr)
+	if(pSelf->m_World.m_Core.Character(pResult->m_ClientId) == nullptr || pSelf->m_World.m_Core.Character(TargetClientId) == nullptr)
 	{
 		log_info("chatresp", "You and the other player must not be paused.");
 		return;
 	}
 
-	bool SwapPending = pSwapPlayer->m_SwapTargetsClientId != pResult->m_ClientId;
+	bool SwapPending = pSelf->m_aSwapTargets[pSwapPlayer->GetCid()] != pResult->m_ClientId;
 	if(SwapPending)
 	{
 		if(pSelf->ProcessSpamProtection(pResult->m_ClientId))
@@ -868,7 +871,7 @@ void CGameContext::ConCancelSwap(IConsole::IResult *pResult, void *pUserData)
 
 	int Team = Teams.m_Core.Team(pResult->m_ClientId);
 
-	bool SwapPending = pPlayer->m_SwapTargetsClientId != -1 && !pSelf->Server()->ClientSlotEmpty(pPlayer->m_SwapTargetsClientId);
+	bool SwapPending = pSelf->m_aSwapTargets[pResult->m_ClientId] != -1 && !pSelf->Server()->ClientSlotEmpty(pSelf->m_aSwapTargets[pResult->m_ClientId]);
 
 	if(!SwapPending)
 	{
@@ -1096,7 +1099,7 @@ void CGameContext::AttemptJoinTeam(int ClientId, int Team)
 		str_format(aBuf, sizeof(aBuf), "'%s' joined team %d",
 			Server()->ClientName(pPlayer->GetCid()),
 			Team);
-		SendChat(-1, TEAM_ALL, aBuf);
+		SendChatAbout(pPlayer->GetCid(), aBuf);
 		pPlayer->m_LastDDRaceTeamChange = Server()->Tick();
 
 		if(m_pController->Teams().IsPractice(Team))
@@ -1268,7 +1271,7 @@ void CGameContext::ConTeam(IConsole::IResult *pResult, void *pUserData)
 		const int PlayerTeam = pSelf->GetDDRaceTeam(pResult->m_ClientId);
 
 		// Count players in team
-		for(int ClientId = 0; ClientId < MAX_CLIENTS; ClientId++)
+		for(int ClientId = 0; ClientId < pSelf->Server()->MaxClients(); ClientId++)
 		{
 			const CPlayer *pOtherPlayer = pSelf->m_apPlayers[ClientId];
 			if(!pOtherPlayer || !pOtherPlayer->IsPlaying())
@@ -1536,7 +1539,7 @@ void CGameContext::ConSayTimeAll(IConsole::IResult *pResult, void *pUserData)
 	const char *pName = pSelf->Server()->ClientName(pResult->m_ClientId);
 	str_time(Time, ETimeFormat::HOURS, aBufTime, sizeof(aBufTime));
 	str_format(aBuf, sizeof(aBuf), "%s's current race time is %s", pName, aBufTime);
-	pSelf->SendChat(-1, TEAM_ALL, aBuf, pResult->m_ClientId);
+	pSelf->SendChatAbout(pResult->m_ClientId, aBuf, pResult->m_ClientId);
 }
 
 void CGameContext::ConTime(IConsole::IResult *pResult, void *pUserData)

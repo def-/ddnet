@@ -5,6 +5,7 @@
 
 #include "eventhandler.h"
 #include "gameworld.h"
+#include "player_snap_cache.h"
 #include "playermapping.h"
 #include "teehistorian.h"
 
@@ -20,10 +21,13 @@
 #include <game/mapbugs.h>
 #include <game/voting.h>
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
+#include <vector>
 
 /*
 	Tick
@@ -132,6 +136,7 @@ class CGameContext : public IGameServer
 	CTeeHistorian m_TeeHistorian;
 	ASYNCIO *m_pTeeHistorianFile;
 	CUuid m_GameUuid;
+	char m_aGameUuid[UUID_MAXSTRSIZE];
 	CMapBugs m_MapBugs;
 	CPrng m_Prng;
 
@@ -221,13 +226,20 @@ public:
 	void Clear();
 
 	CEventHandler m_Events;
-	CPlayer *m_apPlayers[MAX_CLIENTS];
+	CPlayer *m_apPlayers[SERVER_MAX_CLIENTS];
 	// keep last input to always apply when none is sent
-	CNetObj_PlayerInput m_aLastPlayerInput[MAX_CLIENTS];
-	bool m_aPlayerHasInput[MAX_CLIENTS];
-	CSaveTeam *m_apSavedTeams[MAX_CLIENTS];
-	CSaveHotReloadTee *m_apSavedTees[MAX_CLIENTS];
-	int m_aTeamMapping[MAX_CLIENTS];
+	CNetObj_PlayerInput m_aLastPlayerInput[SERVER_MAX_CLIENTS];
+	bool m_aPlayerHasInput[SERVER_MAX_CLIENTS];
+	CSaveTeam *m_apSavedTeams[SERVER_MAX_CLIENTS];
+	CSaveHotReloadTee *m_apSavedTees[SERVER_MAX_CLIENTS];
+	int m_aTeamMapping[SERVER_MAX_CLIENTS];
+	int m_aLastWhisperTo[SERVER_MAX_CLIENTS];
+	// Client ID of the swap target for the given player
+	int m_aSwapTargets[SERVER_MAX_CLIENTS];
+
+	int m_aNumSpectators[SERVER_MAX_CLIENTS] = {0};
+	void OnSpectatorIdChange(int OldSpectatorId, int NewSpectatorId);
+	void StopSpectating(int ClientId);
 
 	// returns last input if available otherwise nulled PlayerInput object
 	// ClientId has to be valid
@@ -236,6 +248,13 @@ public:
 	IGameController *m_pController;
 	CGameWorld m_World;
 	CPlayerMapping m_PlayerMapping;
+	CPlayerSnapCache m_PlayerSnapCache;
+
+	void TickPlayer(int ClientId);
+	void TickPlayersParallel();
+	std::vector<uint8_t> m_vDelayedPlayers;
+	int m_NumChatBytes = 0;
+	int m_LastChatTick = 0;
 
 	// helper functions
 	CCharacter *GetPlayerChar(int ClientId);
@@ -246,6 +265,7 @@ public:
 	std::optional<int> FindClientIdByName(const char *pName) const;
 	bool EmulateBug(int Bug) const;
 	std::vector<SSwitchers> &Switchers() { return m_World.m_Core.m_vSwitchers; }
+	std::span<CPlayer *const> Players() const { return {m_apPlayers, (size_t)Server()->MaxClients()}; }
 
 	// voting
 	void StartVote(const char *pDesc, const char *pCommand, const char *pReason, const char *pSixupDesc);
@@ -253,11 +273,15 @@ public:
 	void SendVoteSet(int ClientId);
 	void SendVoteStatus(int ClientId, int Total, int Yes, int No);
 	void AbortVoteKickOnDisconnect(int ClientId);
+	std::vector<int> PlayersByAddress() const;
 
 	int m_VoteCreator;
 	int m_VoteType;
 	int64_t m_VoteCloseTime;
 	bool m_VoteUpdate;
+	int m_VoteTotal;
+	int m_VoteYes;
+	int m_VoteNo;
 	int m_VotePos;
 	char m_aVoteDescription[VOTE_DESC_LENGTH];
 	char m_aSixupVoteDescription[VOTE_DESC_LENGTH];
@@ -289,14 +313,14 @@ public:
 	CVoteOptionServer *m_pVoteOptionLast;
 
 	// helper functions
-	void CreateDamageInd(vec2 Pos, float AngleMod, int Amount, CClientMask Mask = CClientMask().set());
-	void CreateExplosion(vec2 Pos, int Owner, int Weapon, bool NoDamage, int ActivatedTeam, CClientMask Mask = CClientMask().set());
-	void CreateHammerHit(vec2 Pos, CClientMask Mask = CClientMask().set());
-	void CreatePlayerSpawn(vec2 Pos, CClientMask Mask = CClientMask().set());
-	void CreateDeath(vec2 Pos, int ClientId, CClientMask Mask = CClientMask().set());
-	void CreateBirthdayEffect(vec2 Pos, CClientMask Mask = CClientMask().set());
-	void CreateFinishEffect(vec2 Pos, CClientMask Mask = CClientMask().set());
-	void CreateSound(vec2 Pos, int Sound, CClientMask Mask = CClientMask().set());
+	void CreateDamageInd(vec2 Pos, float AngleMod, int Amount, const CEventMask &Mask = CEventMask());
+	void CreateExplosion(vec2 Pos, int Owner, int Weapon, bool NoDamage, int ActivatedTeam, const CEventMask &Mask = CEventMask());
+	void CreateHammerHit(vec2 Pos, const CEventMask &Mask = CEventMask());
+	void CreatePlayerSpawn(vec2 Pos, const CEventMask &Mask = CEventMask());
+	void CreateDeath(vec2 Pos, int ClientId, const CEventMask &Mask = CEventMask());
+	void CreateBirthdayEffect(vec2 Pos, const CEventMask &Mask = CEventMask());
+	void CreateFinishEffect(vec2 Pos, const CEventMask &Mask = CEventMask());
+	void CreateSound(vec2 Pos, int Sound, const CEventMask &Mask = CEventMask());
 	void CreateSoundGlobal(int Sound, int Target = -1) const;
 
 	void SnapSwitchers(int SnappingClient);
@@ -313,9 +337,39 @@ public:
 	void CallVote(int ClientId, const char *pDesc, const char *pCmd, const char *pReason, const char *pChatmsg, const char *pSixupDesc = nullptr);
 	void SendChatTarget(int To, const char *pText, int VersionFlags = FLAG_SIX | FLAG_SIXUP) const;
 	void SendChatTeam(int Team, const char *pText) const;
-	void SendChat(int ClientId, int Team, const char *pText, int SpamProtectionClientId = -1, int VersionFlags = FLAG_SIX | FLAG_SIXUP);
+	void SendChat(int ClientId, int Team, const char *pText, int SpamProtectionClientId = -1, int VersionFlags = FLAG_SIX | FLAG_SIXUP, int SubjectId = -1);
+	bool IsChatTooBusy(int Length);
+	void SendChatAbout(int SubjectId, const char *pText, int SpamProtectionClientId = -1, int VersionFlags = FLAG_SIX | FLAG_SIXUP);
 	void SendStartWarning(int ClientId, const char *pMessage);
 	void SendEmoticon(int ClientId, int Emoticon, int TargetClientId) const;
+	template<class F>
+	void ForEachViewer(int SubjectId, F &&Function) const
+	{
+		if(Server()->HasManyClients())
+		{
+			for(const CPlayerMapping::CViewer &Viewer : m_PlayerMapping.Viewers(SubjectId))
+				Function(Viewer.m_ClientId);
+		}
+		else
+		{
+			for(int ClientId = 0; ClientId < Server()->MaxClients(); ClientId++)
+				Function(ClientId);
+		}
+	}
+	void ForEachClientParallel(const std::function<void(int ClientId)> &Function) const;
+	template<class T>
+	void SendToViewers(const T *pMsg, int Flags, int SubjectId) const
+	{
+		if(!Server()->HasManyClients())
+		{
+			Server()->SendPackMsg(pMsg, Flags, -1);
+			return;
+		}
+		if(!(Flags & MSGFLAG_NORECORD))
+			Server()->SendPackMsg(pMsg, Flags | MSGFLAG_NOSEND, SERVER_DEMO_CLIENT);
+		for(const CPlayerMapping::CViewer &Viewer : m_PlayerMapping.Viewers(SubjectId))
+			Server()->SendPackMsg(pMsg, Flags, Viewer.m_ClientId);
+	}
 	void SendWeaponPickup(int ClientId, int Weapon) const;
 	void SendMotd(int ClientId) const;
 	void SendSettings(int ClientId) const;
@@ -354,6 +408,10 @@ public:
 	void OnShutdown(void *pPersistentData) override;
 
 	void OnTick() override;
+	void OnPreSnap() override;
+	bool SnapPlayers(int ClientId, bool RecordingDemo, CSnapPlayers *pPlayers) override;
+	void FinishSnapPlayers(int ClientId, const CSnapPlayers *pLast, CSnapPlayers *pPlayers) override;
+	void SnapPlayersDelta(const CSnapPlayers *pFrom, const CSnapPlayers *pTo, bool Deleted, CSnapshotDeltaWriter *pWriter) override;
 	void OnSnap(int ClientId, bool GlobalSnap, bool RecordingDemo) override;
 	void OnPostGlobalSnap() override;
 
@@ -386,6 +444,8 @@ public:
 	void OnClientDirectInput(int ClientId, const void *pInput) override;
 	void OnClientPredictedInput(int ClientId, const void *pInput) override;
 	void OnClientPredictedEarlyInput(int ClientId, const void *pInput) override;
+	bool IsInputLocal(int ClientId, const void *pInput) const override;
+	void OnClientInputApplied(int ClientId) override;
 
 	void PreInputClients(int ClientId, bool *pClients) override;
 
@@ -406,6 +466,7 @@ public:
 	int PersistentClientDataSize() const override { return sizeof(CPersistentClientData); }
 
 	CUuid GameUuid() const override;
+	const char *GameUuidString() const { return m_aGameUuid; }
 	const char *GameType() const override;
 	char m_aVersionString[32];
 	const char *Version() const override;
@@ -417,11 +478,11 @@ public:
 	void FillAntibot(CAntibotRoundData *pData) override;
 	bool ProcessSpamProtection(int ClientId, bool RespectChatInitialDelay = true);
 	int GetDDRaceTeam(int ClientId) const;
+	int TeamSuper() const;
 	// Describes the time when the first player joined the server.
 	int64_t m_NonEmptySince;
 	int64_t m_LastMapVote;
 	int GetClientVersion(int ClientId) const;
-	CClientMask ClientsMaskExcludeClientVersionAndHigher(int Version) const;
 	bool PlayerExists(int ClientId) const override { return m_apPlayers[ClientId]; }
 	// Returns true if someone is actively moderating.
 	bool PlayerModerating() const;
@@ -609,8 +670,8 @@ private:
 
 	CMutes m_Mutes;
 	CMutes m_VoteMutes;
-	void MuteWithMessage(const NETADDR *pAddr, int Seconds, const char *pReason, const char *pDisplayName);
-	void VoteMuteWithMessage(const NETADDR *pAddr, int Seconds, const char *pReason, const char *pDisplayName);
+	void MuteWithMessage(int ClientId, const NETADDR *pAddr, int Seconds, const char *pReason, const char *pDisplayName);
+	void VoteMuteWithMessage(int ClientId, const NETADDR *pAddr, int Seconds, const char *pReason, const char *pDisplayName);
 
 	static void ConMute(IConsole::IResult *pResult, void *pUserData);
 	static void ConMuteId(IConsole::IResult *pResult, void *pUserData);
@@ -630,6 +691,7 @@ private:
 
 	void Whisper(int ClientId, char *pStr);
 	int WhisperRecordFlag(int ClientId) const;
+	int ChatRecordFlag(int ClientId) const;
 	void WhisperId(int ClientId, int VictimId, const char *pMessage);
 	void Converse(int ClientId, char *pStr);
 	bool IsVersionBanned(int Version);
@@ -681,6 +743,7 @@ public:
 	// `pRole` being `nullptr` signifies logout.
 	void OnSetAuthed(int ClientId, CRconRole *pRole) override;
 	void ReinitPlayerMap(int ClientId, bool Timeout) override;
+	void ClearPlayerMap(int ClientId) override { m_PlayerMapping.ClearPlayerMap(ClientId); }
 	void OnClientRejoin(int ClientId) override;
 
 	void SendStartMessages(int ClientId);
@@ -690,7 +753,7 @@ public:
 
 static inline bool CheckClientId(int ClientId)
 {
-	return ClientId >= 0 && ClientId < MAX_CLIENTS;
+	return ClientId >= 0 && ClientId < SERVER_MAX_CLIENTS;
 }
 
 #endif

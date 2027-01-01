@@ -13,6 +13,8 @@
 #include <game/server/gamecontext.h>
 #include <game/server/save.h>
 
+#include <array>
+
 CDraggerBeam::CDraggerBeam(CGameWorld *pGameWorld, CDragger *pDragger, vec2 Pos, float Strength, bool IgnoreWalls,
 	int ForClientId, int Layer, int Number) :
 	CEntity(pGameWorld, CGameWorld::ENTTYPE_LASER, true)
@@ -52,7 +54,7 @@ void CDraggerBeam::Tick()
 	if(Server()->Tick() % (int)(Server()->TickSpeed() * 0.15f) == 0)
 	{
 		if(m_Layer == LAYER_SWITCH && m_Number > 0 &&
-			!Switchers()[m_Number].m_aStatus[pTarget->Team()])
+			!Switchers()[m_Number].m_vStatus[pTarget->Team()])
 		{
 			Reset();
 			return;
@@ -60,10 +62,9 @@ void CDraggerBeam::Tick()
 	}
 
 	// When the dragger can no longer reach the target player, the dragger beam dissolves
+	std::array<int, 4> aObstacles = {};
 	if(distance(pTarget->m_Pos, m_Pos) >= g_Config.m_SvDraggerRange || !pTarget->IsAlive() ||
-		(m_IgnoreWalls ?
-				GameServer()->Collision()->IntersectNoLaserNoWalls(m_Pos, pTarget->m_Pos, nullptr, nullptr) :
-				GameServer()->Collision()->IntersectNoLaser(m_Pos, pTarget->m_Pos, nullptr, nullptr)))
+		GameServer()->Collision()->IsLaserBlocked(m_Pos, pTarget->m_Pos, m_IgnoreWalls, aObstacles))
 	{
 		Reset();
 		return;
@@ -137,6 +138,13 @@ void CDraggerBeam::Snap(int SnappingClient)
 
 	GameServer()->SnapLaserObject(CSnapContext(SnappingClientVersion, Server()->IsSixup(SnappingClient), SnappingClient), SnapObjId.value(),
 		TargetPos, m_Pos, StartTick, m_ForClientId, LASERTYPE_DRAGGER, Subtype, m_Number);
+}
+
+void CDraggerBeam::SnapLine(vec2 *pFrom, vec2 *pTo)
+{
+	const CCharacter *pTarget = GameServer()->GetPlayerChar(m_ForClientId);
+	*pFrom = m_Pos;
+	*pTo = pTarget ? pTarget->m_Pos : m_Pos;
 }
 
 void CDraggerBeam::SwapClients(int Client1, int Client2)

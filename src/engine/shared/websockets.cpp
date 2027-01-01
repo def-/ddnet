@@ -23,6 +23,7 @@
 
 #include <cstdlib>
 #include <map>
+#include <mutex>
 #include <set>
 #include <string>
 
@@ -96,6 +97,7 @@ struct context_data
 // Client has main, dummy and contact connections with IPv4 and IPv6
 static context_data contexts[3 * 2];
 static std::map<lws_context *, context_data *> contexts_map;
+static std::recursive_mutex websocket_mutex;
 
 static lws_context *websocket_context(int socket)
 {
@@ -189,7 +191,7 @@ static int websocket_protocol_callback(lws *wsi, enum lws_callback_reasons reaso
 		const lws_filter_network_conn_args *filter_args = (const lws_filter_network_conn_args *)user;
 		NETADDR addr;
 		sockaddr_to_netaddr_websocket((const sockaddr *)&filter_args->cli_addr, filter_args->clilen, &addr);
-		const int64_t now = time_get();
+		const int64_t now = time_get_impl();
 		if(!count_accept(accept_counter_for_addr(ctx_data, &addr, now), WEBSOCKET_MAX_ACCEPTS_PER_SECOND_PER_IP, now))
 		{
 			return 1;
@@ -368,6 +370,7 @@ void websocket_init()
 
 void websocket_reload_certs()
 {
+	const std::lock_guard lock_scope(websocket_mutex);
 #if defined(LWS_WITH_TLS)
 	for(context_data &ctx_data : contexts)
 	{
@@ -397,6 +400,7 @@ void websocket_reload_certs()
 
 int websocket_create(const NETADDR *bindaddr)
 {
+	const std::lock_guard lock_scope(websocket_mutex);
 	// find free context
 	int first_free = -1;
 	for(int i = 0; i < (int)std::size(contexts); i++)
@@ -477,6 +481,7 @@ int websocket_create(const NETADDR *bindaddr)
 
 void websocket_destroy(int socket)
 {
+	const std::lock_guard lock_scope(websocket_mutex);
 	lws_context *context = websocket_context(socket);
 	lws_context_destroy(context);
 	contexts_map.erase(context);
@@ -485,14 +490,18 @@ void websocket_destroy(int socket)
 
 int websocket_recv(int socket, unsigned char *data, size_t maxsize, NETADDR *addr)
 {
+	const std::lock_guard lock_scope(websocket_mutex);
 	lws_context *context = websocket_context(socket);
-	const int service_result = lws_service(context, -1);
-	if(service_result < 0)
+	context_data *ctx_data = contexts_map[context];
+	if(ctx_data->recv_buffer.First() == nullptr)
 	{
-		return service_result;
+		const int service_result = lws_service(context, -1);
+		if(service_result < 0)
+		{
+			return service_result;
+		}
 	}
 
-	context_data *ctx_data = contexts_map[context];
 	websocket_chunk *chunk = ctx_data->recv_buffer.First();
 	if(chunk == nullptr)
 	{
@@ -518,6 +527,7 @@ int websocket_recv(int socket, unsigned char *data, size_t maxsize, NETADDR *add
 
 int websocket_send(int socket, const unsigned char *data, size_t size, const NETADDR *addr)
 {
+	const std::lock_guard lock_scope(websocket_mutex);
 	lws_context *context = websocket_context(socket);
 	context_data *ctx_data = contexts_map[context];
 	per_session_data *pss = ctx_data->port_map[*addr];
@@ -557,8 +567,18 @@ int websocket_send(int socket, const unsigned char *data, size_t size, const NET
 	return size;
 }
 
+static bool can_select(int fd)
+{
+#if defined(CONF_FAMILY_WINDOWS)
+	return fd >= 0;
+#else
+	return fd >= 0 && fd < FD_SETSIZE;
+#endif
+}
+
 int websocket_fd_set(int socket, fd_set *set)
 {
+	const std::lock_guard lock_scope(websocket_mutex);
 	lws_context *context = websocket_context(socket);
 	lws_service(context, -1);
 
@@ -567,7 +587,7 @@ int websocket_fd_set(int socket, fd_set *set)
 	for(lws *wsi : ctx_data->adopted_wsis)
 	{
 		const int fd = lws_get_socket_fd(wsi);
-		if(fd < 0)
+		if(!can_select(fd))
 		{
 			continue;
 		}
@@ -581,6 +601,10 @@ int websocket_fd_set(int socket, fd_set *set)
 			continue;
 		}
 		int fd = lws_get_socket_fd(pss->wsi);
+		if(!can_select(fd))
+		{
+			continue;
+		}
 		max = std::max(fd, max);
 		FD_SET(fd, set);
 	}
@@ -589,6 +613,7 @@ int websocket_fd_set(int socket, fd_set *set)
 
 int websocket_fd_get(int socket, fd_set *set)
 {
+	const std::lock_guard lock_scope(websocket_mutex);
 	lws_context *context = websocket_context(socket);
 	lws_service(context, -1);
 
@@ -602,7 +627,7 @@ int websocket_fd_get(int socket, fd_set *set)
 	for(lws *wsi : ctx_data->adopted_wsis)
 	{
 		const int fd = lws_get_socket_fd(wsi);
-		if(fd >= 0 && FD_ISSET(fd, set))
+		if(can_select(fd) && FD_ISSET(fd, set))
 		{
 			return 1;
 		}
@@ -613,7 +638,8 @@ int websocket_fd_get(int socket, fd_set *set)
 		{
 			continue;
 		}
-		if(FD_ISSET(lws_get_socket_fd(pss->wsi), set))
+		const int fd = lws_get_socket_fd(pss->wsi);
+		if(can_select(fd) && FD_ISSET(fd, set))
 		{
 			return 1;
 		}

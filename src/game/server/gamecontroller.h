@@ -13,6 +13,8 @@
 
 #include <game/server/teams.h>
 
+#include <span>
+
 struct CScoreLoadBestTimeResult;
 
 /*
@@ -65,6 +67,8 @@ protected:
 		float m_Score;
 	};
 
+	size_t m_NextSpawnPoint = 0;
+	std::span<const vec2> SpawnPoints(ESpawnType SpawnType, bool PlayerCollision);
 	float EvaluateSpawnPos(CSpawnEval *pEval, vec2 Pos, int ClientId);
 	void EvaluateSpawnType(CSpawnEval *pEval, ESpawnType SpawnType, int ClientId);
 
@@ -109,6 +113,7 @@ public:
 	virtual void OnCharacterSpawn(class CCharacter *pChr);
 
 	virtual void HandleCharacterTiles(class CCharacter *pChr, int MapIndex);
+	void AddSpawnPositions(std::vector<vec2> &vPositions) const;
 	virtual void SetArmorProgress(CCharacter *pCharacter, int Progress) {}
 
 	/*
@@ -214,7 +219,7 @@ public:
 	virtual int GetAutoTeam(int NotThisId);
 	virtual bool CanJoinTeam(int Team, int NotThisId, char *pErrorReason, int ErrorReasonSize);
 
-	CClientMask GetMaskForPlayerWorldEvent(int Asker, int ExceptID = -1);
+	CEventMask GetMaskForPlayerWorldEvent(int Asker, int ExceptID = -1);
 
 	bool IsTeamPlay() const { return m_GameFlags & GAMEFLAG_TEAMS; }
 	int GameFlags() const { return m_GameFlags; }

@@ -106,7 +106,7 @@ public:
 
 		{
 			int Size = GameServer()->PersistentClientDataSize();
-			for(auto &Client : m_pServer->m_aClients)
+			for(auto &Client : m_pServer->m_vClients)
 			{
 				Client.m_HasPersistentData = false;
 				Client.m_pPersistentData = malloc(Size);

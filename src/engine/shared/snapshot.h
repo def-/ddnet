@@ -101,6 +101,8 @@ public:
 	};
 
 private:
+	friend class CSnapshotDeltaWriter;
+
 	enum
 	{
 		MAX_NETOBJSIZES = 64
@@ -120,9 +122,24 @@ public:
 	uint64_t GetDataUpdates(int Index) const { return m_aSnapshotDataUpdates[Index]; }
 	void SetStaticsize(int ItemType, size_t Size);
 	const CData *EmptyDelta() const;
-	int CreateDelta(const CSnapshot *pFrom, const CSnapshot *pTo, CSnapshotDeltaBuffer *pDstData);
+	int CreateDelta(const CSnapshot *pFrom, const CSnapshot *pTo, CSnapshotDeltaBuffer *pDstData) const;
 	int UnpackDelta(const CSnapshot *pFrom, CSnapshotBuffer *pTo, const void *pSrcData, int DataSize);
 	int DebugDumpDelta(const void *pSrcData, int DataSize);
+};
+
+class CSnapshotDeltaWriter
+{
+public:
+	CSnapshotDeltaWriter(const CSnapshotDelta *pSnapshotDelta, CSnapshotDeltaBuffer *pDstData);
+	void DeleteItem(int Type, int Id);
+	void UpdateItem(int Type, int Id, const int *pPast, const int *pCurrent, int Size);
+	void AddSnapshot(const CSnapshot *pFrom, const CSnapshot *pTo);
+	int Finish() const;
+
+private:
+	const CSnapshotDelta *m_pSnapshotDelta;
+	CSnapshotDelta::CData *m_pDelta;
+	int *m_pData;
 };
 
 // CSnapshotStorage
@@ -181,10 +198,16 @@ class CSnapshotBuilder
 	bool m_Building = false;
 	bool m_HasDroppedItem = false;
 	bool m_Sixup = false;
+	int m_MaxItems = CSnapshot::MAX_ITEMS;
+	int m_MaxSize = CSnapshot::MAX_SIZE;
 
 public:
 	void Init(bool Sixup = false);
 	void Init7(const CSnapshot *pSnapshot);
+
+	void AddExtendedItemTypes(int First, int Last);
+	int InternalType(int Type);
+	void Reserve(int NumItems, int Size);
 
 	bool NewItem(int Type, int Id, const void *pData, int Size);
 	void *NewItemRaw(int Type, int Id, int Size);

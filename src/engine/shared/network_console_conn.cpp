@@ -27,6 +27,7 @@ void CConsoleNetConnection::Reset()
 	m_Socket = nullptr;
 	m_aBuffer[0] = 0;
 	m_BufferOffset = 0;
+	m_Unsent.clear();
 
 	m_LineEndingDetected = false;
 #if defined(CONF_FAMILY_WINDOWS)
@@ -72,6 +73,9 @@ int CConsoleNetConnection::Update()
 {
 	if(State() == EState::ONLINE)
 	{
+		if(SendUnsent() != 0)
+			return -1;
+
 		if((int)(sizeof(m_aBuffer)) <= m_BufferOffset)
 		{
 			m_State = EState::ERROR;
@@ -180,24 +184,26 @@ int CConsoleNetConnection::Send(const char *pLine)
 	aBuf[Length + 1] = m_aLineEnding[1];
 	aBuf[Length + 2] = m_aLineEnding[2];
 	Length += 3;
-	const char *pData = aBuf;
+	m_Unsent.append(aBuf, Length);
+	return SendUnsent();
+}
 
-	while(true)
+int CConsoleNetConnection::SendUnsent()
+{
+	constexpr size_t MaxUnsentSize = 4 * 1024 * 1024;
+	while(!m_Unsent.empty())
 	{
-		int Send = net_tcp_send(m_Socket, pData, Length);
-		if(Send < 0)
+		const int Sent = net_tcp_send(m_Socket, m_Unsent.data(), m_Unsent.size());
+		if(Sent < 0)
 		{
+			if(net_would_block() && m_Unsent.size() < MaxUnsentSize)
+				return 0;
+
 			m_State = EState::ERROR;
 			str_copy(m_aErrorString, "failed to send packet");
 			return -1;
 		}
-
-		if(Send >= Length)
-			break;
-
-		pData += Send;
-		Length -= Send;
+		m_Unsent.erase(0, Sent);
 	}
-
 	return 0;
 }
